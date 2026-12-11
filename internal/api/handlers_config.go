@@ -16,6 +16,7 @@ import (
 	"github.com/emmanuelkatte-sys/xinanjiang-web-mailer/internal/deliver"
 	"github.com/emmanuelkatte-sys/xinanjiang-web-mailer/internal/dkim"
 	"github.com/emmanuelkatte-sys/xinanjiang-web-mailer/internal/store"
+	"github.com/emmanuelkatte-sys/xinanjiang-web-mailer/internal/tplcheck"
 )
 
 // ── 设置 ──
@@ -546,11 +547,17 @@ func (s *Server) handleSaveTemplate(w http.ResponseWriter, r *http.Request) {
 	if v := chi.URLParam(r, "id"); v != "" {
 		id, _ = strconv.ParseInt(v, 10, 64)
 	}
-	newID, err := s.DB.SaveTemplate(r.Context(), store.Template{
+	tpl := store.Template{
 		ID: id, UserID: u.ID, Name: req.Name, Subject: req.Subject,
 		TextBody: req.TextBody, HTMLBody: req.HTMLBody, HTMLAsBody: req.HTMLAsBody,
 		Charset: req.Charset, TransferEncoding: req.TransferEncoding, HeadersJSON: string(hs),
-	})
+	}
+	// 原版模板服务.校验：主题 / 正文 / 字符集 / 传输编码
+	if msg := tplcheck.Validate(tpl, nil); msg != "" {
+		writeErr(w, http.StatusBadRequest, msg)
+		return
+	}
+	newID, err := s.DB.SaveTemplate(r.Context(), tpl)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return

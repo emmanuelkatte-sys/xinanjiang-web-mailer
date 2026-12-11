@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"io"
 	"mime"
 	"net/http"
 	"net/url"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	charsetpkg "github.com/emmanuelkatte-sys/xinanjiang-web-mailer/internal/charset"
 	"github.com/emmanuelkatte-sys/xinanjiang-web-mailer/internal/config"
 	"github.com/emmanuelkatte-sys/xinanjiang-web-mailer/internal/probe"
 	"github.com/emmanuelkatte-sys/xinanjiang-web-mailer/internal/store"
@@ -102,6 +104,62 @@ func (s *Server) handleImportRecipients(w http.ResponseWriter, r *http.Request) 
 	s.audit(r, "recipients.import", strconv.FormatInt(listID, 10),
 		fmt.Sprintf("added=%d skipped=%d invalid=%d", res.Added, res.Skipped, res.Invalid))
 	writeJSON(w, http.StatusOK, res)
+}
+
+// handleUploadRecipients 从上传的文本文件导入收件人，自动探测编码
+// （对齐原版 文件服务.探测编码：BOM → UTF-8 → GBK 回退）。
+func (s *Server) handleUploadRecipients(w http.ResponseWriter, r *http.Request) {
+	u := currentUser(r)
+	listID, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	lists, err := s.DB.ListLists(r.Context(), u.ID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	found := false
+	for _, l := range lists {
+		if l.ID == listID {
+			found = true
+			break
+		}
+	}
+	if !found {
+		writeErr(w, http.StatusNotFound, "列表不存在")
+		return
+	}
+	if err := r.ParseMultipartForm(16 << 20); err != nil {
+		writeErr(w, http.StatusBadRequest, "解析上传失败："+err.Error())
+		return
+	}
+	file, hdr, err := r.FormFile("file")
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "缺少 file 字段")
+		return
+	}
+	defer file.Close()
+	raw, err := io.ReadAll(io.LimitReader(file, 16<<20))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "读取文件失败")
+		return
+	}
+	text, detected, derr := charsetpkg.DecodeAuto(raw)
+	if derr != nil {
+		writeErr(w, http.StatusBadRequest, "文件编码无法识别："+derr.Error())
+		return
+	}
+	res, err := s.DB.ImportRecipients(r.Context(), listID, text)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.audit(r, "recipients.upload", strconv.FormatInt(listID, 10),
+		fmt.Sprintf("%s encoding=%s added=%d skipped=%d", hdr.Filename, detected, res.Added, res.Skipped))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"added": res.Added, "skipped": res.Skipped, "invalid": res.Invalid,
+		"encoding": detected, "file_name": hdr.Filename,
+		"message": fmt.Sprintf("导入完成（%s 编码）：新增 %d 个，跳过重复 %d 个",
+			detected, res.Added, res.Skipped),
+	})
 }
 
 func (s *Server) handleListRecipients(w http.ResponseWriter, r *http.Request) {

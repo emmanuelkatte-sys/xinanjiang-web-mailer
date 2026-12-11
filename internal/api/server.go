@@ -14,6 +14,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 
+	charsetpkg "github.com/emmanuelkatte-sys/xinanjiang-web-mailer/internal/charset"
 	"github.com/emmanuelkatte-sys/xinanjiang-web-mailer/internal/monitor"
 	"github.com/emmanuelkatte-sys/xinanjiang-web-mailer/internal/queue"
 	"github.com/emmanuelkatte-sys/xinanjiang-web-mailer/internal/store"
@@ -106,6 +107,7 @@ func (s *Server) Routes() http.Handler {
 			r.Delete("/lists/{id}", s.handleDeleteList)
 			r.Get("/lists/{id}/recipients", s.handleListRecipients)
 			r.Post("/lists/{id}/recipients", s.handleImportRecipients)
+			r.Post("/lists/{id}/recipients/upload", s.handleUploadRecipients)
 			r.Post("/lists/{id}/reset", s.handleResetList)
 
 			// 任务
@@ -199,18 +201,20 @@ func (s *Server) handleMonitor(w http.ResponseWriter, r *http.Request) {
 // handleMeta 返回枚举与静态常量，供前端渲染表单。
 func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{
-		"version":       s.Version,
-		"modes":         []string{"邮局", "特快"},
-		"helo_modes":    []string{"指定域名", "随机真域名", "随机文字域名", "文件域名"},
-		"tls_modes":     []string{"无", "SSL", "StartTLS", "自动"},
-		"encryptions":   []string{"无", "SSL", "StartTLS", "自动"},
-		"utls_profiles": []string{"随机", "Chrome", "Firefox", "Safari", "Edge", "iOS", "Android_11_OkHttp", "Chrome_PQ", "Go"},
-		"states":        []string{"待发", "发送中", "成功", "失败", "不存在"},
-		"task_states":   []string{"空闲", "运行中", "已暂停", "已停止", "已完成", "失败"},
-		"probe_kinds":   []string{"caps", "jpcheck", "hostsfile", "quantumtest"},
-		"export_kinds":  []string{"ok", "fail", "nosuch", "pending", "errors"},
-		"header_bits":   headerBits(),
-		"vars_help":     varsHelp(),
+		"version":            s.Version,
+		"modes":              []string{"邮局", "特快"},
+		"helo_modes":         []string{"指定域名", "随机真域名", "随机文字域名", "文件域名"},
+		"tls_modes":          []string{"无", "SSL", "StartTLS", "自动"},
+		"encryptions":        []string{"无", "SSL", "StartTLS", "自动"},
+		"utls_profiles":      []string{"随机", "Chrome", "Firefox", "Safari", "Edge", "iOS", "Android_11_OkHttp", "Chrome_PQ", "Go"},
+		"states":             []string{"待发", "发送中", "成功", "失败", "不存在"},
+		"task_states":        []string{"空闲", "运行中", "已暂停", "已停止", "已完成", "失败"},
+		"probe_kinds":        []string{"caps", "jpcheck", "hostsfile", "quantumtest"},
+		"export_kinds":       []string{"ok", "fail", "nosuch", "pending", "errors"},
+		"header_bits":        headerBits(),
+		"vars_help":          varsHelp(),
+		"charsets":           charsetpkg.SupportedDetailed(),
+		"transfer_encodings": charsetpkg.TransferEncodings(),
 	})
 }
 

@@ -566,7 +566,9 @@ async function viewLists() {
     <td class="muted-cell">${esc(l.source)}</td>
     <td class="muted-cell">${fmtTime(l.created_at)}</td>
     <td class="actions">
-      <button class="btn btn-primary btn-sm" data-import="${l.id}" data-name="${esc(l.name)}">${I.upload}<span>导入</span></button>
+      <button class="btn btn-primary btn-sm" data-import="${l.id}" data-name="${esc(l.name)}">${I.upload}<span>粘贴导入</span></button>
+      <label class="btn btn-ghost btn-sm" style="cursor:pointer">${I.upload}<span>上传文件</span>
+        <input type="file" data-upload="${l.id}" accept=".txt,.csv,text/plain" style="display:none"></label>
       <button class="btn btn-ghost btn-sm" data-view="${l.id}">查看</button>
       <button class="btn btn-ghost btn-sm" data-reset="${l.id}">复位</button>
       <button class="btn btn-danger btn-sm" data-del="${l.id}">删除</button>
@@ -598,6 +600,18 @@ async function viewLists() {
     if (!text) return;
     try {
       const r = await api(`/lists/${b.dataset.import}/recipients`, { method: 'POST', body: { text } });
+      toast(r.message, 'ok');
+      route();
+    } catch (err) { toast(err.message, 'bad'); }
+  }));
+
+  $$('[data-upload]').forEach((inp) => inp.addEventListener('change', async () => {
+    const f = inp.files && inp.files[0];
+    if (!f) return;
+    const fd = new FormData();
+    fd.append('file', f);
+    try {
+      const r = await api(`/lists/${inp.dataset.upload}/recipients/upload`, { method: 'POST', form: fd });
       toast(r.message, 'ok');
       route();
     } catch (err) { toast(err.message, 'bad'); }
@@ -684,9 +698,12 @@ function renderTemplateEditor(t) {
     <div class="form-grid">
       <label class="field"><span class="field-label">名称</span><input class="input" id="tp-name" value="${esc(t.name)}"></label>
       <label class="field"><span class="field-label">主题</span><input class="input" id="tp-subject" value="${esc(t.subject)}"></label>
-      <label class="field"><span class="field-label">字符集</span><input class="input" id="tp-charset" value="${esc(t.charset)}"></label>
+      <label class="field"><span class="field-label">字符集</span>
+        <select class="select" id="tp-charset">
+          ${(state.meta.charsets || []).map((c) => `<option value="${esc(c.value)}" ${c.value.toUpperCase() === String(t.charset || 'UTF-8').toUpperCase() ? 'selected' : ''}>${esc(c.label)}</option>`).join('')}
+        </select></label>
       <label class="field"><span class="field-label">传输编码</span>
-        <select class="select" id="tp-enc">${['base64', 'quoted-printable', '8bit'].map((e) => `<option ${e === t.transfer_encoding ? 'selected' : ''}>${e}</option>`).join('')}</select></label>
+        <select class="select" id="tp-enc">${(state.meta.transfer_encodings || ['base64', 'quoted-printable', '8bit']).map((e) => `<option ${e === t.transfer_encoding ? 'selected' : ''}>${e}</option>`).join('')}</select></label>
       <label class="check"><input type="checkbox" id="tp-htmlbody" ${t.html_as_body ? 'checked' : ''}> 正文按 HTML 发送</label>
     </div>
     <label class="field" style="margin-top:14px"><span class="field-label">正文（纯文本）</span>
@@ -715,7 +732,7 @@ function renderTemplateEditor(t) {
     const payload = {
       name: $('#tp-name').value.trim(), subject: $('#tp-subject').value,
       text_body: $('#tp-text').value, html_body: $('#tp-html').value,
-      charset: $('#tp-charset').value.trim() || 'UTF-8',
+      charset: $('#tp-charset').value || 'UTF-8',
       transfer_encoding: $('#tp-enc').value,
       html_as_body: $('#tp-htmlbody').checked,
       headers: [],

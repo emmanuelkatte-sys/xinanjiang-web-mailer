@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"mime/multipart"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/emmanuelkatte-sys/xinanjiang-web-mailer/internal/api"
+	charsetpkg "github.com/emmanuelkatte-sys/xinanjiang-web-mailer/internal/charset"
 	"github.com/emmanuelkatte-sys/xinanjiang-web-mailer/internal/queue"
 	"github.com/emmanuelkatte-sys/xinanjiang-web-mailer/internal/secretbox"
 	"github.com/emmanuelkatte-sys/xinanjiang-web-mailer/internal/store"
@@ -468,5 +470,104 @@ func TestTaskRunEndToEnd(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("审计缺少 task.start")
+	}
+}
+
+// TestTemplateValidationAndEncoding 覆盖原版模板校验文案与上传编码探测。
+func TestTemplateValidationAndEncoding(t *testing.T) {
+	env := newEnv(t)
+
+	// 空主题
+	res, data := env.do(t, "POST", "/api/templates", map[string]any{
+		"name": "空主题", "subject": "", "text_body": "b", "charset": "UTF-8",
+	})
+	if res.StatusCode != 400 || !bytes.Contains(data, []byte("邮件主题为空")) {
+		t.Fatalf("空主题校验不符：%d %s", res.StatusCode, data)
+	}
+	// 空正文
+	res, data = env.do(t, "POST", "/api/templates", map[string]any{
+		"name": "空正文", "subject": "s", "text_body": "", "html_body": "", "charset": "UTF-8",
+	})
+	if res.StatusCode != 400 || !bytes.Contains(data, []byte("邮件正文为空")) {
+		t.Fatalf("空正文校验不符：%d %s", res.StatusCode, data)
+	}
+	// 不支持字符集
+	res, data = env.do(t, "POST", "/api/templates", map[string]any{
+		"name": "坏字符集", "subject": "s", "text_body": "b", "charset": "utf-7",
+	})
+	if res.StatusCode != 400 || !bytes.Contains(data, []byte("不支持的字符集")) {
+		t.Fatalf("字符集校验不符：%d %s", res.StatusCode, data)
+	}
+	// 合法（GBK）
+	env.mustJSON(t, "POST", "/api/templates", map[string]any{
+		"name": "GBK模板", "subject": "主题", "text_body": "正文", "charset": "gbk",
+		"transfer_encoding": "quoted-printable",
+	}, 200, nil)
+
+	// meta 暴露字符集与传输编码
+	var meta struct {
+		Charsets []struct {
+			Value string `json:"value"`
+			Label string `json:"label"`
+		} `json:"charsets"`
+		Encodings []string `json:"transfer_encodings"`
+	}
+	env.mustJSON(t, "GET", "/api/meta", nil, 200, &meta)
+	if len(meta.Charsets) < 8 || len(meta.Encodings) != 3 {
+		t.Fatalf("meta 未暴露字符集/传输编码：%d %d", len(meta.Charsets), len(meta.Encodings))
+	}
+}
+
+// TestUploadRecipientsEncoding 上传 GBK 文本应自动探测并正确导入。
+func TestUploadRecipientsEncoding(t *testing.T) {
+	env := newEnv(t)
+	var list struct {
+		ID int64 `json:"id"`
+	}
+	env.mustJSON(t, "POST", "/api/lists", map[string]any{"name": "编码导入"}, 200, &list)
+
+	// 构造 GBK 编码的名单（张三/李四）
+	gbk, _, err := charsetpkg.Encode("zhang@example.org,张三\nli@example.org,李四\n", "GBK")
+	if err != nil {
+		t.Fatalf("构造 GBK 文本失败：%v", err)
+	}
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	fw, _ := mw.CreateFormFile("file", "list.txt")
+	_, _ = fw.Write(gbk)
+	_ = mw.Close()
+
+	req, err := http.NewRequest("POST", env.srv.URL+"/api/lists/"+itoa(list.ID)+"/recipients/upload", &buf)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	res, err := env.client.Do(req)
+	if err != nil {
+		t.Fatalf("do: %v", err)
+	}
+	body, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if res.StatusCode != 200 {
+		t.Fatalf("上传导入失败：%d %s", res.StatusCode, body)
+	}
+	var out struct {
+		Added    int    `json:"added"`
+		Encoding string `json:"encoding"`
+		Message  string `json:"message"`
+	}
+	if err := json.Unmarshal(body, &out); err != nil {
+		t.Fatalf("解析响应失败：%v", err)
+	}
+	if out.Added != 2 || out.Encoding != "GBK" {
+		t.Fatalf("编码探测/导入结果异常：%+v", out)
+	}
+	// 姓名应正确解码
+	rec, total, err := env.db.ListRecipients(t.Context(), list.ID, 0, 10)
+	if err != nil || total != 2 {
+		t.Fatalf("ListRecipients: %v %d", err, total)
+	}
+	if rec[0].Name != "张三" {
+		t.Fatalf("GBK 姓名未正确解码：%q", rec[0].Name)
 	}
 }

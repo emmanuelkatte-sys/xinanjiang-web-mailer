@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	charsetpkg "github.com/emmanuelkatte-sys/xinanjiang-web-mailer/internal/charset"
 	"github.com/emmanuelkatte-sys/xinanjiang-web-mailer/internal/dkim"
 	"github.com/emmanuelkatte-sys/xinanjiang-web-mailer/internal/header"
 )
@@ -57,6 +58,12 @@ func (m *Message) Build() ([]byte, error) {
 	if charset == "" {
 		charset = "UTF-8"
 	}
+	// 规范化字符集名（对齐原版 编码服务.取编码）；不支持时回退 UTF-8。
+	if e, err := charsetpkg.Lookup(charset); err == nil {
+		charset = e.Canonical
+	} else {
+		charset = "UTF-8"
+	}
 	enc := strings.ToLower(m.Encoding)
 	if enc == "" {
 		enc = "base64"
@@ -81,11 +88,11 @@ func (m *Message) Build() ([]byte, error) {
 	}
 
 	hs := make([]header.Header, 0, 16)
-	hs = append(hs, header.H("From", formatAddress(m.FromName, m.From)))
+	hs = append(hs, header.H("From", formatAddress(m.FromName, m.From, charset)))
 	if m.ReplyTo != "" {
-		hs = append(hs, header.H("Reply-To", formatAddress("", m.ReplyTo)))
+		hs = append(hs, header.H("Reply-To", formatAddress("", m.ReplyTo, charset)))
 	}
-	hs = append(hs, header.H("To", formatAddress(m.ToName, m.To)))
+	hs = append(hs, header.H("To", formatAddress(m.ToName, m.To, charset)))
 	hs = append(hs, header.H("Subject", encodeHeaderWord(m.Subject, charset)))
 	hs = append(hs, header.H("Date", now.Format(time.RFC1123Z)))
 	hs = append(hs, header.H("Message-ID", msgID))
@@ -110,7 +117,7 @@ func (m *Message) Build() ([]byte, error) {
 	// 头掩码：逐个决定是否写出。From 被禁用时仍保留（协议必需），仅在日志中提示。
 	hs = header.ApplyMask(hs, m.Mask)
 	if !header.Has(hs, "From") {
-		hs = append([]header.Header{header.H("From", formatAddress(m.FromName, m.From))}, hs...)
+		hs = append([]header.Header{header.H("From", formatAddress(m.FromName, m.From, charset))}, hs...)
 	}
 
 	return []byte(dkim.Build(hs, body)), nil
@@ -195,19 +202,59 @@ func transferName(enc string) string {
 	}
 }
 
-func encodeBody(s, enc, charset string) string {
+// encodeBody 按目标字符集转码后再做传输编码（对齐原版 取传输编码 + 构建邮件）。
+func encodeBody(s, enc, csName string) string {
+	raw, _, err := charsetpkg.Encode(s, csName)
+	if err != nil {
+		raw = []byte(s)
+	}
 	switch transferName(enc) {
 	case "base64":
-		return base64Lines([]byte(s))
+		return base64Lines(raw)
 	case "quoted-printable":
 		var buf bytes.Buffer
 		w := quotedprintable.NewWriter(&buf)
-		_, _ = w.Write([]byte(s))
+		_, _ = w.Write(raw)
 		_ = w.Close()
 		return strings.ReplaceAll(buf.String(), "\n", "\r\n")
 	default:
-		return dkim.NormalizeCRLF(s)
+		return dkim.NormalizeCRLF(string(raw))
 	}
+}
+
+// HTMLToText 把 HTML 粗略转成纯文本（对齐原版 SMTP服务.Html转纯文本）。
+//
+// 用于「正文按 HTML 发送」但报文仍需要 text/plain 分段的场合。
+func HTMLToText(html string) string {
+	replacer := strings.NewReplacer(
+		"<br>", "\r\n", "<br/>", "\r\n", "<br />", "\r\n",
+		"</p>", "\r\n", "</div>", "\r\n", "</tr>", "\r\n", "</li>", "\r\n",
+	)
+	s := replacer.Replace(html)
+	// 去标签
+	var b strings.Builder
+	inTag := false
+	for _, r := range s {
+		switch {
+		case r == '<':
+			inTag = true
+		case r == '>':
+			inTag = false
+		case !inTag:
+			b.WriteRune(r)
+		}
+	}
+	out := htmlUnescape(b.String())
+	out = strings.ReplaceAll(out, "\r\n\r\n\r\n", "\r\n\r\n")
+	return strings.TrimSpace(out)
+}
+
+func htmlUnescape(s string) string {
+	r := strings.NewReplacer(
+		"&nbsp;", " ", "&amp;", "&", "&lt;", "<", "&gt;", ">",
+		"&quot;", "\"", "&#39;", "'", "&apos;", "'",
+	)
+	return r.Replace(s)
 }
 
 func base64Lines(data []byte) string {
@@ -224,33 +271,46 @@ func base64Lines(data []byte) string {
 	return b.String()
 }
 
-// encodeHeaderWord 对非 ASCII 的头值做 RFC 2047 B 编码（按折行宽度分片）。
-func encodeHeaderWord(s, charset string) string {
+// encodeHeaderWord 对非 ASCII 的头值做 RFC 2047 B 编码。
+//
+// 字符集来自模板配置（对齐原版 编码服务）；多字节字符集按 rune 分片，
+// 避免切断字符；ISO-2022-JP 是有状态编码，整串编码不分片。
+func encodeHeaderWord(s, csName string) string {
 	if s == "" || isASCII(s) {
 		return s
 	}
-	if strings.EqualFold(charset, "UTF-8") || charset == "" {
-		charset = "UTF-8"
+	raw, canonical, err := charsetpkg.Encode(s, csName)
+	if err != nil {
+		raw, canonical = []byte(s), "UTF-8"
 	}
-	// 每片原始字节上限约 45，保证编码后 < 76。
-	const chunk = 45
-	raw := []byte(s)
+	if canonical == "ISO-2022-JP" {
+		return "=?" + canonical + "?B?" + base64.StdEncoding.EncodeToString(raw) + "?="
+	}
+	// 每片原始字节上限约 45，保证编码后 < 76 列；按 rune 分组编码避免切字符。
+	const maxBytes = 45
 	var parts []string
-	for len(raw) > 0 {
-		n := chunk
-		if n > len(raw) {
-			n = len(raw)
+	var buf []rune
+	flush := func() {
+		if len(buf) == 0 {
+			return
 		}
-		// 不切断 UTF-8 序列。
-		for n < len(raw) && raw[n]&0xC0 == 0x80 {
-			n--
+		b, _, _ := charsetpkg.Encode(string(buf), canonical)
+		if len(b) == 0 {
+			b = []byte(string(buf))
 		}
-		if n <= 0 {
-			n = len(raw)
-		}
-		parts = append(parts, "=?"+charset+"?B?"+base64.StdEncoding.EncodeToString(raw[:n])+"?=")
-		raw = raw[n:]
+		parts = append(parts, "=?"+canonical+"?B?"+base64.StdEncoding.EncodeToString(b)+"?=")
+		buf = buf[:0]
 	}
+	for _, r := range s {
+		buf = append(buf, r)
+		if b, _, _ := charsetpkg.Encode(string(buf), canonical); len(b) > maxBytes {
+			// 回退最后一个 rune，先发已满的一片
+			buf = buf[:len(buf)-1]
+			flush()
+			buf = append(buf, r)
+		}
+	}
+	flush()
 	return strings.Join(parts, " ")
 }
 
@@ -264,12 +324,12 @@ func isASCII(s string) bool {
 }
 
 // formatAddress 输出 "Name" <addr>；名称为空时只输出地址。
-func formatAddress(name, addr string) string {
+func formatAddress(name, addr, csName string) string {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return "<" + addr + ">"
 	}
-	return encodeHeaderWord(name, "UTF-8") + " <" + addr + ">"
+	return encodeHeaderWord(name, csName) + " <" + addr + ">"
 }
 
 func domainOf(addr string) string {

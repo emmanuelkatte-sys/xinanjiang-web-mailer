@@ -14,6 +14,7 @@ import (
 	"github.com/emmanuelkatte-sys/xinanjiang-web-mailer/internal/deliver"
 	"github.com/emmanuelkatte-sys/xinanjiang-web-mailer/internal/engine"
 	"github.com/emmanuelkatte-sys/xinanjiang-web-mailer/internal/store"
+	"github.com/emmanuelkatte-sys/xinanjiang-web-mailer/internal/tplcheck"
 	"github.com/emmanuelkatte-sys/xinanjiang-web-mailer/internal/vars"
 )
 
@@ -170,6 +171,13 @@ func (d *Dispatcher) run(ctx context.Context, st *runState) {
 	attachments, err := d.db.LoadAttachments(ctx, tpl.ID)
 	if err != nil {
 		_ = d.db.SetTaskError(ctx, st.taskID, "附件读取失败："+err.Error())
+	}
+	// 原版在开始任务前也会校验模板（主题/正文/字符集/附件）
+	if msg := tplcheck.Validate(tpl, attachments); msg != "" {
+		_ = d.db.SetTaskState(ctx, st.taskID, config.TaskFailed)
+		_ = d.db.SetTaskError(ctx, st.taskID, msg)
+		d.publish(st, task, config.TaskFailed, msg)
+		return
 	}
 
 	// 运行通道

@@ -332,3 +332,16 @@ runSelfTest / startMockSMTP / dash
 - 模板页：一键清空正文与附件
 - 导入收件人编码探测（GBK/UTF-8）
 - 模板校验：空主题、空正文、字符集、附件不存在
+
+### 批次 5（已完成）— 字符集与邮件编码
+
+| 原版能力 | 证据 | 现状 |
+| --- | --- | --- |
+| 字符集支持（`编码服务.取编码/是否支持`） | #US `utf-8`；文案「不支持的字符集：」 | ✅ `internal/charset`：12 种（UTF-8 / US-ASCII / GBK / GB18030 / GB2312 / Big5 / Shift_JIS / EUC-JP / ISO-2022-JP / ISO-8859-1 / Windows-1252 / UTF-16LE），别名不区分大小写，不可表示字符按 `?` 替换（对齐 .NET EncoderFallback） |
+| 传输编码（`SMTP服务.取传输编码`） | #US `base64` / `quoted-printable` | ✅ base64 / quoted-printable / 8bit，`charset.TransferEncoding` 规范化 |
+| 主题与文件名 RFC2047 | `SMTP服务.构建邮件` | ✅ 按模板字符集编码，多字节字符集按 rune 分片（不切字符），ISO-2022-JP 整串编码 |
+| 正文按字符集转码 | 同上 | ✅ 先转码再 base64/qp/8bit，`Content-Type: charset=<规范名>` |
+| HTML 转纯文本 | `SMTP服务.Html转纯文本` | ✅ `deliver.HTMLToText`（去标签 + 解实体 + 保留换行） |
+| 模板校验 | `模板服务.校验` + 文案 | ✅ `internal/tplcheck`：主题空 / 正文空 / 字符集不支持 / 传输编码不支持 / 附件不存在；保存模板与开始任务前各校验一次 |
+| 导入编码探测 | `文件服务.探测编码` | ✅ `charset.Detect`（BOM → UTF-8 → GBK 回退）；新增 `POST /api/lists/{id}/recipients/upload`，前端收件人页支持「上传文件」 |
+| 界面字符集选择 | 模板页字段「编码」 | ✅ 模板编辑器改为下拉（12 种），传输编码下拉随 meta 下发 |
