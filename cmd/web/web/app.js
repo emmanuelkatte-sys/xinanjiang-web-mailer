@@ -717,7 +717,8 @@ function renderTemplateEditor(t) {
     <div class="row" style="margin-top:16px">
       <button class="btn btn-primary" id="tp-save">${I.check}<span>保存模板</span></button>
       ${isNew ? '' : `<input class="input" id="tp-file" type="file" style="max-width:240px">
-        <button class="btn btn-ghost" id="tp-upload">${I.upload}<span>上传附件</span></button>`}
+        <button class="btn btn-ghost" id="tp-upload">${I.upload}<span>上传附件</span></button>
+        <button class="btn btn-danger" id="tp-clear">${I.trash}<span>清空正文与附件</span></button>`}
     </div>
     ${isNew ? '' : atts.length ? table(['附件', '大小', '操作'], atts.map((a) => `<tr>
         <td>${esc(a.file_name)}</td><td class="num muted-cell">${(a.size_bytes / 1024).toFixed(1)} KB</td>
@@ -752,6 +753,21 @@ function renderTemplateEditor(t) {
     ta.focus();
     ta.selectionStart = ta.selectionEnd = s + ins.length;
   }));
+
+  const clearBtn = $('#tp-clear');
+  if (clearBtn) clearBtn.addEventListener('click', async () => {
+    // 对齐原版：清空 正文 和 附件（主题保留），不自动保存
+    if (!confirm('将清空 正文 和 附件（主题保留），确定吗？')) return;
+    const ta = $('#tp-text');
+    const ha = $('#tp-html');
+    if (ta) ta.value = '';
+    if (ha) ha.value = '';
+    for (const a of atts) {
+      try { await api(`/templates/${t.id}/attachments/${a.id}`, { method: 'DELETE' }); } catch (_) {}
+    }
+    toast('正文与附件已清空，点「保存模板」生效', 'ok');
+    route();
+  });
 
   const up = $('#tp-upload');
   if (up) up.addEventListener('click', async () => {
@@ -805,33 +821,49 @@ async function viewSMTP() {
   const { accounts } = await api('/smtp-accounts');
   const as = accounts || [];
 
-  const rows = as.map((a) => `<tr>
+  const rows = as.map((a) => `<tr data-id="${a.id}" data-enabled="${a.enabled}">
     <td><input type="checkbox" class="s-pick" value="${a.id}"></td>
-    <td>${esc(a.name || '—')}</td>
-    <td class="mono">${esc(a.host)}:${a.port}</td>
-    <td class="muted-cell">${esc(a.encryption)}</td>
-    <td class="muted-cell">${esc(a.username || '—')}</td>
-    <td class="muted-cell">${esc(a.from_email || '—')}</td>
+    <td class="num">#${a.id}</td>
+    <td><input class="input" data-field="name" value="${esc(a.name)}" style="height:30px;min-width:110px"></td>
+    <td><input class="input" data-field="host" value="${esc(a.host)}" style="height:30px;min-width:150px"></td>
+    <td><input class="input num" data-field="port" type="number" value="${a.port}" style="height:30px;width:78px"></td>
+    <td><select class="select" data-field="encryption" style="height:30px;min-width:96px">
+      ${['SSL', 'StartTLS', '自动', '无'].map((x) => `<option ${x === a.encryption ? 'selected' : ''}>${x}</option>`).join('')}
+    </select></td>
+    <td><input class="input" data-field="username" value="${esc(a.username)}" style="height:30px;min-width:140px"></td>
+    <td><input class="input" data-field="from_email" value="${esc(a.from_email)}" style="height:30px;min-width:150px"></td>
+    <td><input class="input num" data-field="per_conn_limit" type="number" value="${a.per_conn_limit}" title="每连接上限（0=不限）" style="height:30px;width:70px"></td>
+    <td><input class="input num" data-field="send_limit" type="number" value="${a.send_limit}" title="发送上限（0=不限）" style="height:30px;width:70px"></td>
     <td class="num">${a.sent_count}</td>
     <td class="num">${a.fail_count ? `<span class="text-err">${a.fail_count}</span>` : 0}</td>
     <td>${a.enabled ? pill('启用', 'pill-ok') : pill(`${a.fail_count} 次 · 已停用`, 'pill-warn')}</td>
     <td class="actions">
       <button class="btn btn-ghost btn-sm" data-test="${a.id}">${I.test}<span>测试</span></button>
       <button class="btn btn-ghost btn-sm" data-reset="${a.id}">复位</button>
-    </td></tr>`);
+    </td></tr>`).join('');
 
-  $('#view').innerHTML = pageHead('SMTP 邮局', '导入账户池，逐个验证连通性；失败达阈值自动停用',
+  $('#view').innerHTML = pageHead('SMTP 邮局', '表格内可直接编辑，失焦自动保存；同「主机+用户名」自动去重',
     `<div class="row">
+      <input class="input" id="s-search" placeholder="搜索主机 / 用户名 / 发件邮箱" style="width:220px">
       <select class="select" id="s-enc" style="width:110px">${['SSL', 'StartTLS', '自动', '无'].map((x) => `<option>${x}</option>`).join('')}</select>
       <button class="btn btn-primary btn-sm" id="s-import">${I.upload}<span>导入邮局</span></button>
-      <button class="btn btn-ghost btn-sm" id="s-toggle">启用勾选</button>
-      <button class="btn btn-danger btn-sm" id="s-del">删除勾选</button>
-      <button class="btn btn-danger btn-sm" id="s-clear">清空</button>
     </div>`) + `
     <div class="stack">
       ${card('账户池', `${as.length} 个`,
-        as.length ? table(['<input type="checkbox" id="s-all">', '名称', '主机', '加密', '用户名', '发件邮箱', '已发', '失败', '状态', '操作'], rows, { tight: true })
-          : empty('smtp', '还没有邮局', '导入格式：host:port|用户名|密码|发件邮箱，同「主机+用户名」自动去重。'), { tight: true })}
+        as.length ? `<div class="table-wrap"><table class="table table-compact">
+          <thead><tr>
+            <th><input type="checkbox" id="s-all"></th><th>#</th><th>名称</th><th>主机</th><th>端口</th><th>加密</th>
+            <th>用户名</th><th>发件邮箱</th><th>每连接</th><th>发送上限</th><th>已发</th><th>失败</th><th>状态</th><th>操作</th>
+          </tr></thead><tbody id="s-body">${rows}</tbody></table></div>`
+          : empty('smtp', '还没有邮局', '导入格式：host:port|用户名|密码|发件邮箱，同「主机+用户名」自动去重。'),
+        { tight: true, actions: `
+          <button class="btn btn-ghost btn-sm" id="s-select-all">全选</button>
+          <button class="btn btn-ghost btn-sm" id="s-select-none">全不选</button>
+          <button class="btn btn-ghost btn-sm" id="s-toggle">启用勾选</button>
+          <button class="btn btn-ghost btn-sm" id="s-disable">停用勾选</button>
+          <button class="btn btn-ghost btn-sm" id="s-rename">重排名称</button>
+          <button class="btn btn-danger btn-sm" id="s-del">删除勾选</button>
+          <button class="btn btn-danger btn-sm" id="s-clear">清空</button>` })}
       ${card('快速试连', '不保存、不发信：TCP → EHLO → STARTTLS/SSL →（有凭据时）AUTH → QUIT', `
         <div class="form-grid">
           <label class="field"><span class="field-label">主机</span><input class="input" id="p-host" placeholder="smtp.example.com"></label>
@@ -848,9 +880,51 @@ async function viewSMTP() {
       <div id="smtp-test"></div>
     </div>`;
 
+  // 搜索过滤
+  const filter = () => {
+    const q = ($('#s-search').value || '').trim().toLowerCase();
+    $$('#s-body tr').forEach((tr) => {
+      const text = tr.textContent.toLowerCase();
+      tr.style.display = !q || text.includes(q) ? '' : 'none';
+    });
+  };
+  $('#s-search').addEventListener('input', filter);
+
+  // 全选 / 全不选
+  const setAll = (v) => $$('.s-pick').forEach((c) => { c.checked = v; });
   const all = document.getElementById('s-all');
-  if (all) all.addEventListener('change', (e) => $$('.s-pick').forEach((c) => { c.checked = e.target.checked; }));
+  if (all) all.addEventListener('change', (e) => setAll(e.target.checked));
+  const sa = document.getElementById('s-select-all');
+  if (sa) sa.addEventListener('click', () => setAll(true));
+  const sn = document.getElementById('s-select-none');
+  if (sn) sn.addEventListener('click', () => setAll(false));
+
   const picked = () => $$('.s-pick').filter((c) => c.checked).map((c) => Number(c.value));
+
+  // 行内编辑：失焦保存
+  const saveRow = async (tr) => {
+    const id = tr.dataset.id;
+    const val = (f) => {
+      const el = tr.querySelector(`[data-field="${f}"]`);
+      return el ? el.value.trim() : '';
+    };
+    const body = {
+      name: val('name'), host: val('host'), port: Number(val('port')) || 465,
+      encryption: val('encryption'), username: val('username'),
+      from_email: val('from_email'),
+      per_conn_limit: Number(val('per_conn_limit')) || 0,
+      send_limit: Number(val('send_limit')) || 0,
+      enabled: tr.dataset.enabled === 'true',
+    };
+    if (!body.host) return toast('主机不能为空', 'bad');
+    try {
+      await api(`/smtp-accounts/${id}`, { method: 'PUT', body });
+      toast(`邮局 #${id} 已保存`, 'ok');
+    } catch (err) { toast(err.message, 'bad'); }
+  };
+  $$('#s-body [data-field]').forEach((el) => {
+    el.addEventListener('change', () => saveRow(el.closest('tr')));
+  });
 
   $('#s-import').addEventListener('click', async () => {
     const text = prompt('粘贴邮局清单（每行：host:port|用户名|密码|发件邮箱）');
@@ -866,6 +940,26 @@ async function viewSMTP() {
     if (!ids.length) return toast('请先勾选邮局', 'bad');
     await api('/smtp-accounts/toggle', { method: 'POST', body: { ids, enabled: true } });
     toast('已启用', 'ok'); route();
+  });
+  $('#s-disable').addEventListener('click', async () => {
+    const ids = picked();
+    if (!ids.length) return toast('请先勾选邮局', 'bad');
+    await api('/smtp-accounts/toggle', { method: 'POST', body: { ids, enabled: false } });
+    toast('已停用', 'ok'); route();
+  });
+  $('#s-rename').addEventListener('click', async () => {
+    const trs = $$('#s-body tr').filter((tr) => tr.style.display !== 'none');
+    let n = 0;
+    for (const tr of trs) {
+      const host = tr.querySelector('[data-field="host"]').value.trim();
+      const nameEl = tr.querySelector('[data-field="name"]');
+      if (nameEl && (!nameEl.value.trim() || nameEl.value.trim() === host)) {
+        nameEl.value = `邮局 ${++n} · ${host}`;
+        await saveRow(tr);
+      }
+    }
+    toast(n ? `已重排 ${n} 个名称` : '没有需要重排的名称', 'ok');
+    if (n) route();
   });
   $('#s-del').addEventListener('click', async () => {
     const ids = picked();
