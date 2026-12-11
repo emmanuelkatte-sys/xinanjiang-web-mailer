@@ -18,6 +18,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	mrand "math/rand"
 	"strings"
 	"time"
 
@@ -39,6 +40,9 @@ type Signer struct {
 	Expire   time.Duration
 	// Identity 写入 i= 标签，空则不写。
 	Identity string
+	// RandomSubset 为真时，从候选头里随机挑约 80% 参与签名
+	// （对应原版 DKIM签名.随机头子集）。From 始终参与。
+	RandomSubset bool
 }
 
 // NewSigner 从 PEM 私钥构造签名器。PEM 可为 PKCS#1 或 PKCS#8。
@@ -170,16 +174,27 @@ func (s *Signer) selectHeaders(hs []header.Header) []string {
 	// From 必须在最前，且不允许缺失。
 	out = append(out, "from")
 	seen["from"] = true
+	picked := make([]string, 0, len(cand))
 	for _, name := range cand {
 		n := strings.ToLower(strings.TrimSpace(name))
 		if n == "" || seen[n] {
 			continue
 		}
 		if header.Has(hs, n) {
-			out = append(out, n)
+			picked = append(picked, n)
 			seen[n] = true
 		}
 	}
+	// 随机头子集：打乱后保留约 80%，让每封信的签名头集合不一致。
+	if s.RandomSubset && len(picked) > 3 {
+		mrand.Shuffle(len(picked), func(i, j int) { picked[i], picked[j] = picked[j], picked[i] })
+		keep := len(picked) * 4 / 5
+		if keep < 3 {
+			keep = 3
+		}
+		picked = picked[:keep]
+	}
+	out = append(out, picked...)
 	return out
 }
 

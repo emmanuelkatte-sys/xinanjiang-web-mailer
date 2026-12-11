@@ -10,6 +10,8 @@ import (
 	"encoding/pem"
 	"strings"
 	"testing"
+
+	"github.com/emmanuelkatte-sys/xinanjiang-web-mailer/internal/header"
 )
 
 func newTestSigner(t *testing.T, domain, selector string) (*Signer, *rsa.PrivateKey) {
@@ -207,4 +209,60 @@ func parseDKIMTags(msg string) map[string]string {
 		out[strings.TrimSpace(kv[0])] = strings.TrimSpace(kv[1])
 	}
 	return out
+}
+
+// TestRandomSubset 对齐原版「随机头子集」：h= 集合逐封不同，但签名仍有效。
+func TestRandomSubset(t *testing.T) {
+	s, key := newTestSigner(t, "example.com", "mail")
+	s.RandomSubset = true
+	msg := baseMessage()
+
+	sets := map[string]bool{}
+	for i := 0; i < 30; i++ {
+		signed, err := s.Sign(msg)
+		if err != nil {
+			t.Fatalf("Sign: %v", err)
+		}
+		tags := parseDKIMTags(string(signed))
+		if tags["h"] == "" || tags["b"] == "" {
+			t.Fatalf("缺少 h= 或 b=：%v", tags)
+		}
+		if !strings.HasPrefix(tags["h"], "from") {
+			t.Fatalf("h= 必须以 from 开头：%s", tags["h"])
+		}
+		sets[tags["h"]] = true
+
+		// 逐个 h= 项都必须存在于消息头
+		rawHeaders, _, err := SplitMessage(NormalizeCRLF(string(signed)))
+		if err != nil {
+			t.Fatalf("SplitMessage: %v", err)
+		}
+		for _, name := range strings.Split(tags["h"], ":") {
+			if !headerHas(rawHeaders, name) {
+				t.Fatalf("h= 含消息中不存在的头 %q", name)
+			}
+		}
+		sig, _ := base64.StdEncoding.DecodeString(tags["b"])
+		if len(sig) != key.Size() {
+			t.Fatalf("签名长度异常：%d", len(sig))
+		}
+	}
+	if len(sets) < 2 {
+		t.Fatalf("随机头子集未生效，30 次签名 h= 完全一致：%v", sets)
+	}
+	logSets(t, sets)
+}
+
+func headerHas(hs []header.Header, name string) bool {
+	for _, h := range hs {
+		if strings.EqualFold(h.Name, name) {
+			return true
+		}
+	}
+	return false
+}
+
+func logSets(t *testing.T, s map[string]bool) {
+	t.Helper()
+	t.Logf("观察到 %d 种不同的 h= 组合", len(s))
 }

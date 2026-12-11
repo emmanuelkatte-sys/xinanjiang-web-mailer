@@ -373,6 +373,8 @@ func (f *Frontend) signerFor(key DKIMKey) (*dkim.Signer, error) {
 	if len(f.cfg.DKIM.Headers) > 0 {
 		s.Headers = f.cfg.DKIM.Headers
 	}
+	// 对齐原版：每次签名从候选头里随机挑子集。
+	s.RandomSubset = true
 	f.signer[id] = s
 	return s, nil
 }

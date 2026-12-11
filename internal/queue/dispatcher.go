@@ -553,6 +553,8 @@ func (r *runner) process(ctx context.Context, item store.TaskItem) bool {
 		Perturb:   r.settings.HTMLPerturb,
 		MessageID: msgID,
 		Boundary:  boundary,
+		// 对齐原版 GetJitteredDate：Date 头做随机抖动，避免整批同秒。
+		Date: deliver.JitteredDate(time.Now()),
 	}
 	for _, a := range r.attachments {
 		msg.Attachments = append(msg.Attachments, deliver.Attachment{

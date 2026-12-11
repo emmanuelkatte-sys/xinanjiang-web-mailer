@@ -2,6 +2,7 @@ package deliver
 
 import (
 	"crypto/rand"
+	"fmt"
 	"math/big"
 	"strings"
 )
@@ -39,8 +40,16 @@ func PerturbHTML(html string) string {
 			}
 			// 文本节点：小概率插入零宽字符（插在 rune 边界，永不切裂字符）。
 			// script / style 内部必须原样保留，否则会改变脚本语义与样式值。
-			if !inScript && randInt(40) == 0 {
-				b.WriteString(zeroWidth())
+			if !inScript {
+				// 原版 HtmlFingerprintPerturber 的「实体变体」：把可见 ASCII 字符
+				// 换写成数字实体（&#x41;），渲染不变但字节指纹变化。
+				if r > 32 && r < 127 && randInt(28) == 0 {
+					b.WriteString(fmt.Sprintf("&#x%X;", r))
+					continue
+				}
+				if randInt(40) == 0 {
+					b.WriteString(zeroWidth())
+				}
 			}
 			b.WriteRune(r)
 			continue

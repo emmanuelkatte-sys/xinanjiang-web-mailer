@@ -102,6 +102,11 @@ func (m *Message) Build() ([]byte, error) {
 		hs = append(hs, header.H(header.CanonicalName(name), h.Value))
 	}
 
+	// 原版行为：未禁用 X-Mailer 时写入随机客户端标识（头位图 bit0 可禁用）。
+	if !header.Disabled(m.Mask, "x-mailer") && !header.Has(hs, "X-Mailer") {
+		hs = append(hs, header.H("X-Mailer", RandomXMailer()))
+	}
+
 	// 头掩码：逐个决定是否写出。From 被禁用时仍保留（协议必需），仅在日志中提示。
 	hs = header.ApplyMask(hs, m.Mask)
 	if !header.Has(hs, "From") {
