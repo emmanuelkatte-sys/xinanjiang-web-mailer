@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>新安江 · Web 发件平台</title>
+<link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+<div id="login" class="login-wrap">
+  <form id="login-form" class="login-card">
+    <h1>新安江 · Web 发件</h1>
+    <p class="muted">邮局中继 / MX 直投 / 队列调度</p>
+    <label>邮箱<input name="email" type="email" autocomplete="username" required value="admin@localhost" /></label>
+    <label>密码<input name="password" type="password" autocomplete="current-password" required /></label>
+    <button type="submit">登录</button>
+    <p id="login-err" class="err"></p>
+  </form>
+</div>
+
+<div id="shell" class="shell" hidden>
+  <header class="topbar">
+    <div class="brand">新安江 · Web 发件</div>
+    <div class="topbar-right">
+      <span id="who" class="muted"></span>
+      <button id="logout" class="ghost">退出</button>
+    </div>
+  </header>
+  <div class="body">
+    <nav class="nav" id="nav"></nav>
+    <main id="view" class="view"></main>
+  </div>
+  <div id="toast" class="toast" hidden></div>
+</div>
+
+<script src="/app.js"></script>
+</body>
+</html>

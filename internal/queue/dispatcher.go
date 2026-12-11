@@ -1,0 +1,821 @@
+package queue
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/emmanuelkatte-sys/xinanjiang-web-mailer/internal/config"
+	"github.com/emmanuelkatte-sys/xinanjiang-web-mailer/internal/deliver"
+	"github.com/emmanuelkatte-sys/xinanjiang-web-mailer/internal/engine"
+	"github.com/emmanuelkatte-sys/xinanjiang-web-mailer/internal/store"
+	"github.com/emmanuelkatte-sys/xinanjiang-web-mailer/internal/vars"
+)
+
+// Dispatcher 管理每个任务的运行实例。
+type Dispatcher struct {
+	db  *store.DB
+	hub *Hub
+
+	// TestRelayAddr 仅测试用：把特快通道的投递目标指向本地 mock 中继。
+	TestRelayAddr string
+
+	mu   sync.Mutex
+	runs map[int64]*runState
+}
+
+// New 构造调度器。
+func New(db *store.DB, hub *Hub) *Dispatcher {
+	return &Dispatcher{db: db, hub: hub, runs: map[int64]*runState{}}
+}
+
+// Hub 暴露事件中心。
+func (d *Dispatcher) Hub() *Hub { return d.hub }
+
+type runState struct {
+	taskID    int64
+	cancel    context.CancelFunc
+	paused    atomic.Bool
+	stopped   atomic.Bool
+	active    atomic.Int32
+	meter     *RateMeter
+	started   time.Time
+	done      chan struct{}
+	lastEvent atomic.Int64
+}
+
+// Start 启动任务。任务必须处于 空闲 / 已暂停 / 已停止。
+func (d *Dispatcher) Start(parent context.Context, taskID int64) error {
+	d.mu.Lock()
+	if st, ok := d.runs[taskID]; ok && st != nil {
+		if !st.stopped.Load() {
+			d.mu.Unlock()
+			return errors.New("任务已在运行")
+		}
+	}
+	ctx, cancel := context.WithCancel(parent)
+	st := &runState{taskID: taskID, cancel: cancel, meter: NewRateMeter(), started: time.Now(), done: make(chan struct{})}
+	d.runs[taskID] = st
+	d.mu.Unlock()
+
+	go func() {
+		defer close(st.done)
+		defer func() {
+			d.mu.Lock()
+			if d.runs[taskID] == st {
+				delete(d.runs, taskID)
+			}
+			d.mu.Unlock()
+		}()
+		d.run(ctx, st)
+	}()
+	return nil
+}
+
+// Pause 暂停。
+func (d *Dispatcher) Pause(taskID int64) error {
+	st := d.state(taskID)
+	if st == nil {
+		return errors.New("任务未在运行")
+	}
+	st.paused.Store(true)
+	return d.db.SetTaskState(context.Background(), taskID, config.TaskPaused)
+}
+
+// Resume 继续。
+func (d *Dispatcher) Resume(ctx context.Context, taskID int64) error {
+	if st := d.state(taskID); st != nil {
+		st.paused.Store(false)
+		return d.db.SetTaskState(ctx, taskID, config.TaskRunning)
+	}
+	// 无运行实例：按“继续”语义重新拉起。
+	return d.Start(ctx, taskID)
+}
+
+// Stop 停止。
+func (d *Dispatcher) Stop(ctx context.Context, taskID int64) error {
+	st := d.state(taskID)
+	if st != nil {
+		st.stopped.Store(true)
+		st.cancel()
+	}
+	return d.db.SetTaskState(ctx, taskID, config.TaskStopped)
+}
+
+// Running 判断是否在跑。
+func (d *Dispatcher) Running(taskID int64) bool {
+	return d.state(taskID) != nil
+}
+
+func (d *Dispatcher) state(taskID int64) *runState {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.runs[taskID]
+}
+
+// Shutdown 停止全部任务（进程退出时调用）。
+func (d *Dispatcher) Shutdown() {
+	d.mu.Lock()
+	var all []*runState
+	for _, st := range d.runs {
+		all = append(all, st)
+	}
+	d.mu.Unlock()
+	for _, st := range all {
+		st.stopped.Store(true)
+		st.cancel()
+	}
+}
+
+// run 是单个任务的执行体。
+func (d *Dispatcher) run(ctx context.Context, st *runState) {
+	task, err := d.db.TaskByID(ctx, st.taskID)
+	if err != nil {
+		_ = d.db.SetTaskError(ctx, st.taskID, "任务不存在："+err.Error())
+		return
+	}
+	settings, err := task.TaskSettings()
+	if err != nil {
+		_ = d.db.SetTaskState(ctx, st.taskID, config.TaskFailed)
+		_ = d.db.SetTaskError(ctx, st.taskID, "设置解析失败："+err.Error())
+		return
+	}
+	if verr := settings.Validate(); verr != nil {
+		_ = d.db.SetTaskState(ctx, st.taskID, config.TaskFailed)
+		_ = d.db.SetTaskError(ctx, st.taskID, verr.Error())
+		d.publish(st, task, config.TaskFailed, verr.Error())
+		return
+	}
+	if task.TemplateID == nil {
+		_ = d.db.SetTaskState(ctx, st.taskID, config.TaskFailed)
+		_ = d.db.SetTaskError(ctx, st.taskID, "未选择模板")
+		d.publish(st, task, config.TaskFailed, "未选择模板")
+		return
+	}
+	tpl, err := d.db.GetTemplate(ctx, task.UserID, *task.TemplateID)
+	if err != nil {
+		_ = d.db.SetTaskState(ctx, st.taskID, config.TaskFailed)
+		_ = d.db.SetTaskError(ctx, st.taskID, "模板不存在")
+		return
+	}
+	attachments, err := d.db.LoadAttachments(ctx, tpl.ID)
+	if err != nil {
+		_ = d.db.SetTaskError(ctx, st.taskID, "附件读取失败："+err.Error())
+	}
+
+	// 运行通道
+	var frontend *engine.Frontend
+	var local *LocalFrontend
+	if settings.Mode == config.ModeExpress {
+		engCfg, cerr := d.buildEngineConfig(ctx, task, settings)
+		if cerr != nil {
+			_ = d.db.SetTaskState(ctx, st.taskID, config.TaskFailed)
+			_ = d.db.SetTaskError(ctx, st.taskID, cerr.Error())
+			d.publish(st, task, config.TaskFailed, cerr.Error())
+			return
+		}
+		fe := engine.NewFrontend(engCfg)
+		portCh := make(chan int, 1)
+		feCtx, feCancel := context.WithCancel(ctx)
+		go func() {
+			_ = fe.Listen(feCtx, "127.0.0.1:0", func(port int) { portCh <- port })
+		}()
+		select {
+		case port := <-portCh:
+			frontend = fe
+			local = NewLocalFrontend(port, time.Duration(settings.ConnectTimeout)*time.Second*3)
+		case <-time.After(8 * time.Second):
+			feCancel()
+			_ = d.db.SetTaskState(ctx, st.taskID, config.TaskFailed)
+			_ = d.db.SetTaskError(ctx, st.taskID, "无法启动引擎前端：端口握手超时")
+			return
+		case <-ctx.Done():
+			feCancel()
+			return
+		}
+		defer feCancel()
+	}
+
+	// 账户池
+	var pool *accountPool
+	if settings.Mode == config.ModePostOffice {
+		accounts, aerr := d.db.EnabledAccounts(ctx, task.UserID)
+		if aerr != nil {
+			_ = d.db.SetTaskState(ctx, st.taskID, config.TaskFailed)
+			_ = d.db.SetTaskError(ctx, st.taskID, "读取邮局失败："+aerr.Error())
+			return
+		}
+		if len(accounts) == 0 {
+			_ = d.db.SetTaskState(ctx, st.taskID, config.TaskFailed)
+			_ = d.db.SetTaskError(ctx, st.taskID, "没有可用的 SMTP 邮局，请先导入并启用")
+			d.publish(st, task, config.TaskFailed, "没有可用的 SMTP 邮局，请先导入并启用")
+			return
+		}
+		pool = newAccountPool(accounts, settings.PerAccountConcurrency)
+	}
+
+	_ = d.db.SetTaskState(ctx, st.taskID, config.TaskRunning)
+	d.publish(st, task, config.TaskRunning, "")
+
+	concurrency := settings.Concurrency
+	if concurrency <= 0 {
+		concurrency = 1
+	}
+	limiter := NewLimiter(time.Duration(settings.IntervalMS) * time.Millisecond)
+	successSinceBacktest := 0
+
+	batchCap := concurrency * 2
+	runner := &runner{
+		d: d, st: st, task: task, settings: settings, tpl: tpl,
+		attachments: attachments, pool: pool, local: local, limiter: limiter,
+	}
+
+	for {
+		if ctx.Err() != nil || st.stopped.Load() {
+			break
+		}
+		if st.paused.Load() {
+			select {
+			case <-time.After(300 * time.Millisecond):
+				continue
+			case <-ctx.Done():
+			}
+			break
+		}
+		items, err := d.db.ClaimItems(ctx, st.taskID, batchCap)
+		if err != nil {
+			_ = d.db.SetTaskError(ctx, st.taskID, "取任务项失败："+err.Error())
+			break
+		}
+		if len(items) == 0 {
+			break
+		}
+		var wg sync.WaitGroup
+		for _, it := range items {
+			wg.Add(1)
+			go func(it store.TaskItem) {
+				defer wg.Done()
+				st.active.Add(1)
+				defer st.active.Add(-1)
+				ok := runner.process(ctx, it)
+				st.meter.Mark()
+				if ok {
+					successSinceBacktest++
+					if settings.BacktestEnabled && settings.BacktestEvery > 0 &&
+						successSinceBacktest%settings.BacktestEvery == 0 {
+						runner.backtest(ctx, it)
+					}
+				}
+				d.publishProgress(st, task)
+			}(it)
+		}
+		wg.Wait()
+	}
+
+	state := config.TaskDone
+	if st.stopped.Load() {
+		state = config.TaskStopped
+	} else if ctx.Err() != nil {
+		state = config.TaskStopped
+	}
+	_ = frontend
+	counters, _ := d.db.RecomputeCounters(context.Background(), st.taskID)
+	_ = d.db.UpdateTaskCounters(context.Background(), st.taskID, counters)
+	_ = d.db.SetTaskState(context.Background(), st.taskID, state)
+	d.publish(st, task, state, "")
+}
+
+// publishProgress 推一帧进度（250ms 节流，避免每封都做全表聚合）。
+func (d *Dispatcher) publishProgress(st *runState, task store.Task) {
+	nowMs := time.Now().UnixMilli()
+	last := st.lastEvent.Load()
+	if last != 0 && nowMs-last < 250 {
+		return
+	}
+	if !st.lastEvent.CompareAndSwap(last, nowMs) {
+		return
+	}
+	counters, err := d.db.RecomputeCounters(context.Background(), st.taskID)
+	if err != nil {
+		return
+	}
+	pm, ps := st.meter.Rates()
+	d.hub.Publish(st.taskID, Event{
+		Type:           "progress",
+		TaskID:         st.taskID,
+		State:          task.State,
+		Counters:       counters,
+		RatePerMinute:  round2(pm),
+		RatePerSecond:  round2(ps),
+		ActiveThreads:  int(st.active.Load()),
+		StageElapsedMS: time.Since(st.started).Milliseconds(),
+		RunSeconds:     int64(time.Since(st.started).Seconds()),
+		At:             time.Now().Unix(),
+	})
+}
+
+func (d *Dispatcher) publish(st *runState, task store.Task, state, msg string) {
+	counters, _ := d.db.RecomputeCounters(context.Background(), st.taskID)
+	pm, ps := st.meter.Rates()
+	d.hub.Publish(st.taskID, Event{
+		Type:           "state",
+		TaskID:         st.taskID,
+		State:          state,
+		Counters:       counters,
+		RatePerMinute:  round2(pm),
+		RatePerSecond:  round2(ps),
+		ActiveThreads:  int(st.active.Load()),
+		StageElapsedMS: time.Since(st.started).Milliseconds(),
+		RunSeconds:     int64(time.Since(st.started).Seconds()),
+		Message:        msg,
+		At:             time.Now().Unix(),
+	})
+}
+
+func round2(v float64) float64 {
+	return float64(int(v*100+0.5)) / 100
+}
+
+// getTaskRaw 在不校验 userID 的情况下取任务（调度器内部用）。
+func (d *Dispatcher) getTaskRaw(ctx context.Context, taskID int64) (store.Task, error) {
+	return d.db.TaskByID(ctx, taskID)
+}
+
+// buildEngineConfig 把用户设置与资产装配成引擎配置。
+func (d *Dispatcher) buildEngineConfig(ctx context.Context, task store.Task, s config.Settings) (engine.TaskConfig, error) {
+	cfg := engine.Default()
+	cfg.TaskID = task.ID
+	cfg.Mode = s.Mode
+	cfg.DNS = s.FastDNS
+	cfg.TLS = s.FastTLS
+	cfg.Profile = s.UTLSProfile
+	cfg.CertPerConn = s.CertPerConn
+	cfg.TimeoutS = s.ConnectTimeout
+	cfg.CertCN = "localhost"
+
+	domains, err := d.db.EnabledHELODomains(ctx, task.UserID)
+	if err != nil {
+		return cfg, fmt.Errorf("读取 HELO 域名池失败：%w", err)
+	}
+	cfg.HELO = engine.HELOCfg{
+		Enabled: s.FastHELO,
+		Mode:    s.FastHELOMode,
+		Value:   s.FastHELOValue,
+		Suffix:  s.FastHELOSuffix,
+		Domains: domains,
+	}
+	if s.FastHELOMode == config.HELOFromFile && len(domains) == 0 {
+		return cfg, errors.New("特快模式需指定发件域：HELO 模式为「文件加载域名」但域名池为空")
+	}
+
+	if s.FastProxyEnabled {
+		proxies, perr := d.db.ListProxies(ctx, task.UserID)
+		if perr != nil {
+			return cfg, fmt.Errorf("读取代理池失败：%w", perr)
+		}
+		var urls []string
+		for _, p := range proxies {
+			if p.Enabled {
+				urls = append(urls, p.URL)
+			}
+		}
+		if len(urls) == 0 && s.FastProxy != "" {
+			urls = append(urls, s.FastProxy)
+		}
+		cfg.Proxy = engine.ProxyCfg{Enabled: len(urls) > 0, URLs: urls, RotateEvery: s.FastRotateEvery}
+	}
+
+	if s.FastDKIM {
+		keys, kerr := d.db.ActiveDKIMKeys(ctx, task.UserID)
+		if kerr != nil {
+			return cfg, fmt.Errorf("读取 DKIM 密钥失败：%w", kerr)
+		}
+		for _, k := range keys {
+			cfg.DKIM.Keys = append(cfg.DKIM.Keys, engine.DKIMKey{
+				Domain:     k.Domain,
+				Selector:   k.Selector,
+				PrivateKey: k.PrivateKey,
+				Wildcard:   k.IsWildcard,
+			})
+		}
+		cfg.DKIM.Enabled = len(cfg.DKIM.Keys) > 0
+		cfg.DKIM.Wildcard = s.FastDKIMWildcard
+	}
+
+	extra, herr := d.db.ExtraHeaders(ctx, task.UserID)
+	if herr != nil {
+		return cfg, fmt.Errorf("读取邮件头条目失败：%w", herr)
+	}
+	cfg.Header = engine.HeaderCfg{DisableMask: s.HeaderDisableMask, Extra: extra}
+	cfg.TestRelayAddr = d.TestRelayAddr
+	return cfg, nil
+}
+
+// runner 承载单任务的投递上下文。
+type runner struct {
+	d           *Dispatcher
+	st          *runState
+	task        store.Task
+	settings    config.Settings
+	tpl         store.Template
+	attachments []store.Attachment
+	pool        *accountPool
+	local       *LocalFrontend
+	limiter     *Limiter
+}
+
+// process 处理单封，返回是否成功。
+func (r *runner) process(ctx context.Context, item store.TaskItem) bool {
+	if !r.limiter.Wait(ctx.Done()) {
+		return false
+	}
+	start := time.Now()
+
+	// 选通道
+	var (
+		account *store.SMTPAccount
+		from    string
+		fromName string
+	)
+	if r.settings.Mode == config.ModePostOffice {
+		if r.pool == nil {
+			r.finish(item, config.StateFail, 0, "没有可用的 SMTP 邮局", "", nil, start, store.SendLog{})
+			return false
+		}
+		acc, ok := r.pool.Acquire()
+		if !ok {
+			r.finish(item, config.StateFail, 0, "所有邮局均达到并发上限或已停用", "", nil, start, store.SendLog{})
+			return false
+		}
+		defer r.pool.Release(acc.ID)
+		account = &acc
+		from = firstNonEmpty(acc.FromEmail, acc.Username)
+		if r.settings.SenderEmailFixed && r.settings.SenderEmail != "" {
+			from = r.settings.SenderEmail
+		}
+		if from == "" || !strings.Contains(from, "@") {
+			from = r.settings.SenderUser + "@" + acc.Host
+		}
+		fromName = firstNonEmpty(r.settings.SenderName, acc.FromName)
+	} else {
+		domain := heloDomainFor(r.settings)
+		from = r.settings.SenderEmail
+		if !r.settings.SenderEmailFixed || from == "" {
+			if r.settings.SenderUser != "" {
+				from = r.settings.SenderUser + "@" + domain
+			}
+		}
+		if from == "" || !strings.Contains(from, "@") {
+			from = "noreply@" + domain
+		}
+		fromName = r.settings.SenderName
+	}
+
+	// 渲染
+	rcpt := item.Recipient
+	_, rcptDomain := splitEmail(rcpt)
+	vctx := &vars.Context{
+		SenderName:   fromName,
+		SenderEmail:  from,
+		SenderLocal:  localPart(from),
+		SenderDomain: domainOf(from),
+		ReplyTo:      from,
+		ToEmail:      rcpt,
+		ToDomain:     rcptDomain,
+		Seq:          item.Seq,
+		BatchID:      fmt.Sprintf("T%d", r.task.ID),
+		MailID:       fmt.Sprintf("T%d-%d", r.task.ID, item.Seq),
+		Charset:      r.tpl.Charset,
+		IsHTML:       strings.TrimSpace(r.tpl.HTMLBody) != "",
+		ThreatScore:  0,
+		Extra:        map[string]string{},
+	}
+	if len(r.attachments) > 0 {
+		vctx.Attachment = r.attachments[0].FileName
+		vctx.AttachmentName = r.attachments[0].FileName
+	}
+	renderer := vars.New()
+	subject := renderer.Render(r.tpl.Subject, vctx).Text
+	textBody := renderer.Render(r.tpl.TextBody, vctx).Text
+	htmlBody := renderer.Render(r.tpl.HTMLBody, vctx).Text
+
+	msg := &deliver.Message{
+		From:      from,
+		FromName:  fromName,
+		To:        rcpt,
+		ReplyTo:   from,
+		Subject:   subject,
+		Text:      textBody,
+		HTML:      htmlBody,
+		Charset:   firstNonEmpty(r.tpl.Charset, "UTF-8"),
+		Encoding:  firstNonEmpty(r.tpl.TransferEncoding, "base64"),
+		Mask:      r.settings.HeaderDisableMask,
+		Perturb:   r.settings.HTMLPerturb,
+	}
+	for _, a := range r.attachments {
+		msg.Attachments = append(msg.Attachments, deliver.Attachment{
+			FileName: a.FileName,
+			MIMEType: a.MIMEType,
+			Data:     a.Data,
+		})
+	}
+	built, berr := msg.Build()
+	if berr != nil {
+		r.finish(item, config.StateFail, 0, "组包失败："+berr.Error(), "", accountID(account), start, store.SendLog{})
+		return false
+	}
+	msgID := extractMessageID(built)
+
+	logEntry := store.SendLog{
+		TaskID:    r.task.ID,
+		ItemID:    item.ID,
+		Recipient: rcpt,
+	}
+
+	var code int
+	var errText, stage, mxHost, smtpIP, heloName, tlsProfile, ja3 string
+	var retryable, noSuch bool
+	var ok bool
+
+	if r.settings.Mode == config.ModePostOffice {
+		if account == nil {
+			r.finish(item, config.StateFail, 0, "邮局不可用", msgID, nil, start, logEntry)
+			return false
+		}
+		secret, serr := r.d.db.AccountSecret(ctx, account.ID)
+		if serr != nil {
+			r.finish(item, config.StateFail, 0, "读取邮局密码失败", msgID, accountID(account), start, logEntry)
+			return false
+		}
+		d := &deliver.Delivery{
+			From:          from,
+			To:            []string{rcpt},
+			Message:       built,
+			RelayHostPort: account.Addr(),
+			RelayAuth:     &deliver.Auth{Username: account.Username, Password: secret},
+			TLSMode:       account.Encryption,
+			Profile:       r.settings.UTLSProfile,
+			Timeout:       time.Duration(r.settings.ConnectTimeout) * time.Second,
+			Insecure:      true,
+		}
+		res := d.Send(ctx)
+		ok, code, errText = res.OK, res.Code, res.Error
+		retryable, noSuch = res.Retryable, res.NoSuchUser
+		stage, mxHost, smtpIP = res.Stage, account.Addr(), res.SMTPIP
+		heloName, tlsProfile, ja3 = res.HELO, res.Profile, res.JA3
+		logEntry.Account = account.Name
+		_ = r.d.db.MarkAccountResult(ctx, account.ID, res.OK, r.settings.FailThreshold)
+	} else {
+		res, lerr := r.local.Send(from, []string{rcpt}, built)
+		if lerr != nil {
+			errText = "本地引擎错误：" + lerr.Error()
+			stage = "engine"
+			retryable = true
+		} else {
+			code = res.Code
+			ok = code == 250 || code == 251
+			if !ok {
+				errText = res.Reply
+				stage = "engine"
+				retryable = code >= 400 && code < 500
+				noSuch = code == 550 || code == 551 || code == 553
+			}
+			if i := strings.Index(res.Reply, "MX="); i >= 0 {
+				mxHost = strings.Fields(strings.TrimPrefix(res.Reply[i:], "MX="))[0]
+			}
+			if i := strings.Index(res.Reply, "JA3="); i >= 0 {
+				f := strings.Fields(res.Reply[i+4:])
+				if len(f) > 0 {
+					ja3 = strings.Trim(f[0], ",")
+				}
+			}
+			if i := strings.Index(res.Reply, "TLS="); i >= 0 {
+				f := strings.Fields(res.Reply[i+4:])
+				if len(f) > 0 {
+					tlsProfile = strings.Trim(f[0], ",")
+				}
+			}
+		}
+	}
+
+	logEntry.MXHost = mxHost
+	logEntry.SMTPIP = smtpIP
+	logEntry.HELO = heloName
+	logEntry.TLSProfile = tlsProfile
+	logEntry.JA3 = ja3
+	logEntry.Stage = stage
+	logEntry.Code = code
+	logEntry.OK = ok
+	logEntry.ElapsedMS = time.Since(start).Milliseconds()
+	logEntry.Error = errText
+
+	// 终态判定
+	switch {
+	case ok:
+		r.finish(item, config.StateOK, code, "", msgID, accountID(account), start, logEntry)
+		return true
+	case noSuch:
+		r.finish(item, config.StateNoSuch, code, errText, msgID, accountID(account), start, logEntry)
+		return false
+	case retryable && item.Attempts < r.settings.Retries:
+		_ = r.d.db.RequeueItem(ctx, item.ID, errText)
+		_ = r.d.db.InsertSendLog(ctx, logEntry)
+		return false
+	default:
+		r.finish(item, config.StateFail, code, errText, msgID, accountID(account), start, logEntry)
+		return false
+	}
+}
+
+// finish 落终态 + 明细。
+func (r *runner) finish(item store.TaskItem, state string, code int, errMsg, msgID string, accID *int64, start time.Time, logEntry store.SendLog) {
+	_ = r.d.db.FinishItem(context.Background(), item.ID, state, code, errMsg, msgID, accID)
+	if logEntry.Stage == "" {
+		logEntry.Stage = "client"
+	}
+	if logEntry.TaskID == 0 {
+		logEntry.TaskID = r.task.ID
+	}
+	if logEntry.ItemID == 0 {
+		logEntry.ItemID = item.ID
+	}
+	if logEntry.Recipient == "" {
+		logEntry.Recipient = item.Recipient
+	}
+	logEntry.Code = code
+	logEntry.OK = state == config.StateOK
+	logEntry.Error = errMsg
+	if logEntry.ElapsedMS == 0 {
+		logEntry.ElapsedMS = time.Since(start).Milliseconds()
+	}
+	_ = r.d.db.InsertSendLog(context.Background(), logEntry)
+}
+
+// backtest 发一封回测邮件到指定邮箱。
+func (r *runner) backtest(ctx context.Context, item store.TaskItem) {
+	to := r.settings.BacktestEmail
+	if to == "" {
+		return
+	}
+	from := r.settings.SenderEmail
+	if from == "" {
+		from = "noreply@" + heloDomainFor(r.settings)
+	}
+	msg := &deliver.Message{
+		From:     from,
+		FromName: r.settings.SenderName,
+		To:       to,
+		Subject:  "回测 BT-" + r.task.Name,
+		Text:     "回测邮件，用于验证投递链路。任务 " + r.task.Name + "，序号 " + itoa(item.Seq),
+		Charset:  "UTF-8",
+		Encoding: "base64",
+		Mask:     r.settings.HeaderDisableMask,
+	}
+	built, err := msg.Build()
+	log := store.BacktestLog{TaskID: r.task.ID, ItemSeq: item.Seq, Recipient: to}
+	if err != nil {
+		log.Error = err.Error()
+		_ = r.d.db.InsertBacktestLog(ctx, log)
+		return
+	}
+	if r.settings.Mode == config.ModeExpress && r.local != nil {
+		res, serr := r.local.Send(from, []string{to}, built)
+		if serr != nil {
+			log.Error = serr.Error()
+		} else {
+			log.OK = res.Code == 250
+			log.Code = res.Code
+			if !log.OK {
+				log.Error = res.Reply
+			}
+		}
+	} else if r.pool != nil {
+		acc, ok := r.pool.Acquire()
+		if !ok {
+			log.Error = "无可用邮局"
+			_ = r.d.db.InsertBacktestLog(ctx, log)
+			return
+		}
+		defer r.pool.Release(acc.ID)
+		secret, _ := r.d.db.AccountSecret(ctx, acc.ID)
+		d := &deliver.Delivery{
+			From: from, To: []string{to}, Message: built,
+			RelayHostPort: acc.Addr(),
+			RelayAuth:     &deliver.Auth{Username: acc.Username, Password: secret},
+			TLSMode:       acc.Encryption,
+			Profile:       r.settings.UTLSProfile,
+			Timeout:       time.Duration(r.settings.ConnectTimeout) * time.Second,
+			Insecure:      true,
+		}
+		res := d.Send(ctx)
+		log.OK, log.Code, log.Error = res.OK, res.Code, res.Error
+	}
+	_ = r.d.db.InsertBacktestLog(ctx, log)
+}
+
+// ── 账户池 ──
+
+type accountPool struct {
+	mu      sync.Mutex
+	items   []store.SMTPAccount
+	inUse   map[int64]int
+	limit   int
+	rr      int
+}
+
+func newAccountPool(items []store.SMTPAccount, perAccount int) *accountPool {
+	if perAccount <= 0 {
+		perAccount = 1
+	}
+	return &accountPool{items: items, inUse: map[int64]int{}, limit: perAccount}
+}
+
+// Acquire 取一个未达并发上限的账户（轮询）。
+func (p *accountPool) Acquire() (store.SMTPAccount, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	n := len(p.items)
+	if n == 0 {
+		return store.SMTPAccount{}, false
+	}
+	for i := 0; i < n; i++ {
+		idx := (p.rr + i) % n
+		acc := p.items[idx]
+		if p.inUse[acc.ID] < p.limit {
+			p.inUse[acc.ID]++
+			p.rr = (idx + 1) % n
+			return acc, true
+		}
+	}
+	return store.SMTPAccount{}, false
+}
+
+// Release 归还。
+func (p *accountPool) Release(id int64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.inUse[id] > 0 {
+		p.inUse[id]--
+	}
+}
+
+// ── 小工具 ──
+
+func accountID(a *store.SMTPAccount) *int64 {
+	if a == nil {
+		return nil
+	}
+	id := a.ID
+	return &id
+}
+
+func heloDomainFor(s config.Settings) string {
+	if s.FastHELOMode == config.HELOSpecified && s.FastHELOValue != "" {
+		return strings.Trim(strings.TrimSpace(s.FastHELOValue), ".")
+	}
+	return "localhost.localdomain"
+}
+
+func splitEmail(addr string) (local, domain string) {
+	at := strings.LastIndex(addr, "@")
+	if at < 0 {
+		return addr, ""
+	}
+	return addr[:at], addr[at+1:]
+}
+
+func localPart(addr string) string {
+	l, _ := splitEmail(addr)
+	return l
+}
+
+func domainOf(addr string) string {
+	_, d := splitEmail(addr)
+	return d
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func extractMessageID(raw []byte) string {
+	s := string(raw)
+	for _, line := range strings.Split(s, "\n") {
+		line = strings.TrimRight(line, "\r")
+		if len(line) > 11 && strings.EqualFold(line[:11], "Message-ID:") {
+			return strings.TrimSpace(line[11:])
+		}
+	}
+	return ""
+}
+
+func itoa(i int) string { return fmt.Sprintf("%d", i) }

@@ -1,0 +1,29 @@
+services:
+  web:
+    build: .
+    image: xinanjiang-web-mailer:latest
+    container_name: xjweb
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./data:/data
+    environment:
+      # 首次启动创建管理员；生产请改成强密码，或在界面建号后移除
+      XJ_ADMIN_EMAIL: admin@localhost
+      XJ_ADMIN_PASSWORD: change-me-before-deploy
+      # 可选：显式指定落库加密主密钥（32 字节 base64/hex）。
+      # 不填则自动生成 /data/master.key —— 该文件丢失将无法解密已存的 SMTP 密码与 DKIM 私钥。
+      # XJ_MASTER_KEY: ""
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  # 可选：独立引擎进程（诊断用）。Web 版默认在进程内起本地前端，无需此项。
+  # engine:
+  #   image: xinanjiang-web-mailer:latest
+  #   entrypoint: ["xjengine", "-selftest"]
+  #   profiles: ["tools"]

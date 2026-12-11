@@ -1,0 +1,327 @@
+package queue_test
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/emmanuelkatte-sys/xinanjiang-web-mailer/internal/config"
+	"github.com/emmanuelkatte-sys/xinanjiang-web-mailer/internal/queue"
+	"github.com/emmanuelkatte-sys/xinanjiang-web-mailer/internal/secretbox"
+	"github.com/emmanuelkatte-sys/xinanjiang-web-mailer/internal/store"
+	"github.com/emmanuelkatte-sys/xinanjiang-web-mailer/internal/testutil"
+)
+
+func newDB(t *testing.T) *store.DB {
+	t.Helper()
+	dir := t.TempDir()
+	box, err := secretbox.Open(filepath.Join(dir, "master.key"))
+	if err != nil {
+		t.Fatalf("secretbox: %v", err)
+	}
+	db, err := store.Open(filepath.Join(dir, "test.db"), box)
+	if err != nil {
+		t.Fatalf("store: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+
+func waitDone(t *testing.T, db *store.DB, disp *queue.Dispatcher, taskID int64, timeout time.Duration) store.Task {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		task, err := db.TaskByID(context.Background(), taskID)
+		if err != nil {
+			t.Fatalf("TaskByID: %v", err)
+		}
+		if task.State == config.TaskDone || task.State == config.TaskStopped || task.State == config.TaskFailed {
+			return task
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatalf("任务在 %s 内未结束", timeout)
+	return store.Task{}
+}
+
+func setupTask(t *testing.T, db *store.DB, settings config.Settings) (userID, taskID int64) {
+	t.Helper()
+	ctx := context.Background()
+	uid, err := db.CreateUser(ctx, "u@example.com", "测试", "password123", "admin")
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	if err := db.SaveSettings(ctx, uid, settings); err != nil {
+		t.Fatalf("SaveSettings: %v", err)
+	}
+	// 收件人
+	listID, err := db.SaveList(ctx, store.List{UserID: uid, Name: "默认"})
+	if err != nil {
+		t.Fatalf("SaveList: %v", err)
+	}
+	if _, err := db.ImportRecipients(ctx, listID, "a@example.org\nb@example.org\n"); err != nil {
+		t.Fatalf("ImportRecipients: %v", err)
+	}
+	// 模板
+	tplID, err := db.SaveTemplate(ctx, store.Template{
+		UserID: uid, Name: "默认", Subject: "测试主题 {random_number}",
+		TextBody: "hello {to_email} {random}", Charset: "UTF-8", TransferEncoding: "base64",
+	})
+	if err != nil {
+		t.Fatalf("SaveTemplate: %v", err)
+	}
+	task, err := db.CreateTask(ctx, store.CreateTaskInput{
+		UserID: uid, Name: "集成测试", TemplateID: tplID, ListID: listID, Settings: settings,
+	})
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	return uid, task.ID
+}
+
+// TestPostOfficeEndToEnd 走邮局模式：中继到本地 mock SMTP，校验成功计数与信件内容。
+func TestPostOfficeEndToEnd(t *testing.T) {
+	mock, err := testutil.StartMockSMTP()
+	if err != nil {
+		t.Fatalf("mock: %v", err)
+	}
+	defer mock.Close()
+
+	db := newDB(t)
+	ctx := context.Background()
+	settings := config.Default()
+	settings.Mode = config.ModePostOffice
+	settings.Concurrency = 2
+	settings.IntervalMS = 0
+	settings.Retries = 1
+	settings.SenderEmailFixed = true
+	settings.SenderEmail = "sender@example.com"
+	settings.HeaderDisableMask = 1 << 1 // 禁用 Message-ID
+
+	uid, taskID := setupTask(t, db, settings)
+
+	accID, err := db.SaveAccount(ctx, store.SMTPAccount{
+		UserID: uid, Name: "mock", Host: mock.Host(), Port: mock.Port(),
+		Encryption: config.TLSDisabled, Username: "user@example.com", Password: "secret",
+		FromEmail: "sender@example.com", Enabled: true,
+	})
+	if err != nil {
+		t.Fatalf("SaveAccount: %v", err)
+	}
+	_ = accID
+
+	disp := queue.New(db, queue.NewHub())
+	t.Cleanup(disp.Shutdown)
+	if err := disp.Start(ctx, taskID); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	task := waitDone(t, db, disp, taskID, 20*time.Second)
+	if task.State != config.TaskDone {
+		t.Fatalf("期望 已完成，实际 %s（%s）", task.State, task.LastError)
+	}
+
+	counters, err := db.RecomputeCounters(ctx, taskID)
+	if err != nil {
+		t.Fatalf("RecomputeCounters: %v", err)
+	}
+	if counters.OK != 2 {
+		t.Fatalf("期望 2 封成功，实际 %+v", counters)
+	}
+	got := mock.Received()
+	if len(got) != 2 {
+		t.Fatalf("mock 期望收到 2 封，实际 %d", len(got))
+	}
+	for _, body := range got {
+		if containsHeader(body, "Message-ID:") {
+			t.Fatalf("头掩码未生效：Message-ID 仍存在\n%s", body)
+		}
+		if !containsHeader(body, "Subject: ") {
+			t.Fatalf("缺少 Subject 头\n%s", body)
+		}
+	}
+	// 导出四类文件
+	if _, data, err := db.ExportFile(ctx, taskID, store.ExportOK); err != nil || len(data) == 0 {
+		t.Fatalf("导出成功列表失败：%v", err)
+	}
+	if _, data, err := db.ExportFile(ctx, taskID, store.ExportErrors); err != nil {
+		t.Fatalf("导出错误日志失败：%v", err)
+	} else if len(data) != 0 {
+		t.Fatalf("不应有错误日志，实际：%s", data)
+	}
+}
+
+// TestNoSuchUserClassification 校验 550 被分流为“不存在”而非“失败”。
+func TestNoSuchUserClassification(t *testing.T) {
+	mock, err := testutil.StartMockSMTP()
+	if err != nil {
+		t.Fatalf("mock: %v", err)
+	}
+	defer mock.Close()
+	mock.RejectAll = true
+
+	db := newDB(t)
+	ctx := context.Background()
+	settings := config.Default()
+	settings.Mode = config.ModePostOffice
+	settings.Concurrency = 1
+	settings.IntervalMS = 0
+	settings.Retries = 3
+	settings.SenderEmailFixed = true
+	settings.SenderEmail = "sender@example.com"
+
+	uid, taskID := setupTask(t, db, settings)
+	if _, err := db.SaveAccount(ctx, store.SMTPAccount{
+		UserID: uid, Name: "mock", Host: mock.Host(), Port: mock.Port(),
+		Encryption: config.TLSDisabled, Enabled: true, FromEmail: "sender@example.com",
+	}); err != nil {
+		t.Fatalf("SaveAccount: %v", err)
+	}
+
+	disp := queue.New(db, queue.NewHub())
+	t.Cleanup(disp.Shutdown)
+	if err := disp.Start(ctx, taskID); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	waitDone(t, db, disp, taskID, 20*time.Second)
+
+	counters, err := db.RecomputeCounters(ctx, taskID)
+	if err != nil {
+		t.Fatalf("RecomputeCounters: %v", err)
+	}
+	if counters.NoSuch != 2 {
+		t.Fatalf("期望 2 封记为不存在，实际 %+v", counters)
+	}
+	if counters.Fail != 0 {
+		t.Fatalf("550 不应计入失败，实际 %+v", counters)
+	}
+	if _, data, _ := db.ExportFile(ctx, taskID, store.ExportNoSuch); len(data) == 0 {
+		t.Fatal("550不存在.txt 应有内容")
+	}
+}
+
+// TestExpressChannelEndToEnd 走特快模式：渲染 → 本地引擎前端 → 头手术 → DKIM → 投递。
+func TestExpressChannelEndToEnd(t *testing.T) {
+	mock, err := testutil.StartMockSMTP()
+	if err != nil {
+		t.Fatalf("mock: %v", err)
+	}
+	defer mock.Close()
+
+	db := newDB(t)
+	ctx := context.Background()
+	settings := config.Default()
+	settings.Mode = config.ModeExpress
+	settings.Concurrency = 1
+	settings.IntervalMS = 0
+	settings.Retries = 0
+	settings.SenderUser = "postmaster"
+	settings.SenderEmailFixed = false
+	settings.FastHELOMode = config.HELORandomReal
+	settings.FastTLS = config.TLSAuto
+	settings.UTLSProfile = "Chrome"
+
+	uid, taskID := setupTask(t, db, settings)
+	// 自定义头：验证注入链路
+	if _, err := db.SaveHeaderItem(ctx, store.HeaderItem{
+		UserID: uid, Name: "X-Campaign", Value: "integration", Enabled: true,
+	}); err != nil {
+		t.Fatalf("SaveHeaderItem: %v", err)
+	}
+
+	disp := queue.New(db, queue.NewHub())
+	disp.TestRelayAddr = mock.Addr()
+	t.Cleanup(disp.Shutdown)
+	if err := disp.Start(ctx, taskID); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	task := waitDone(t, db, disp, taskID, 30*time.Second)
+	if task.State != config.TaskDone {
+		t.Fatalf("期望 已完成，实际 %s（%s）", task.State, task.LastError)
+	}
+	counters, err := db.RecomputeCounters(ctx, taskID)
+	if err != nil {
+		t.Fatalf("RecomputeCounters: %v", err)
+	}
+	if counters.OK != 2 {
+		t.Fatalf("特快通道期望 2 封成功，实际 %+v", counters)
+	}
+	got := mock.Received()
+	if len(got) != 2 {
+		t.Fatalf("期望 2 封，实际 %d", len(got))
+	}
+	for _, body := range got {
+		if !containsHeader(body, "X-Campaign: integration") {
+			t.Fatalf("自定义头未注入\n%s", body)
+		}
+	}
+	// 明细应记录 TLS 指纹
+	logs, err := db.ListSendLogs(ctx, taskID, 10)
+	if err != nil {
+		t.Fatalf("ListSendLogs: %v", err)
+	}
+	if len(logs) == 0 {
+		t.Fatal("缺少投递明细")
+	}
+	hasTLS := false
+	for _, l := range logs {
+		if l.TLSProfile != "" || l.JA3 != "" {
+			hasTLS = true
+		}
+	}
+	if !hasTLS {
+		t.Fatalf("明细未记录 TLS 指纹：%+v", logs[0])
+	}
+}
+
+func containsHeader(body, prefix string) bool {
+	for _, line := range splitLines(body) {
+		if len(line) >= len(prefix) && equalFold(line[:len(prefix)], prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func splitLines(s string) []string {
+	var out []string
+	cur := ""
+	for _, r := range s {
+		if r == '\n' {
+			out = append(out, cur)
+			cur = ""
+			continue
+		}
+		if r != '\r' {
+			cur += string(r)
+		}
+	}
+	if cur != "" {
+		out = append(out, cur)
+	}
+	return out
+}
+
+func equalFold(a, b string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := 0; i < len(a); i++ {
+		ca, cb := a[i], b[i]
+		if ca >= 'A' && ca <= 'Z' {
+			ca += 'a' - 'A'
+		}
+		if cb >= 'A' && cb <= 'Z' {
+			cb += 'a' - 'A'
+		}
+		if ca != cb {
+			return false
+		}
+	}
+	return true
+}
+
+var _ = io.Discard
+var _ = slog.Default

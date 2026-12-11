@@ -1,0 +1,27 @@
+# 构建产物
+bin/
+dist/
+*.exe
+*.test
+*.out
+
+# 运行时数据（数据库、主密钥、任务临时目录）
+data/
+smoke/
+*.db
+*.db-wal
+*.db-shm
+master.key
+
+# 本地分析产物（体积大，不入库）
+_rea_work/
+.workbuddy/
+新安江发件器.exe
+*.docx
+
+# 编辑器
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db

@@ -1,0 +1,59 @@
+{
+  "_comment": "引擎配置样例。Web 版由调度器自动生成；独立进程运行时用 -config 指向本文件。",
+  "task_id": 0,
+  "mode": "特快",
+  "dns": "8.8.8.8:53",
+  "tls": "自动",
+  "profile": "随机",
+  "cert_cn": "localhost",
+  "cert_per_conn": false,
+  "timeout_s": 20,
+  "max_message_bytes": 26214400,
+
+  "helo": {
+    "enabled": true,
+    "mode": "随机真域名",
+    "value": "",
+    "suffix": "",
+    "domains": []
+  },
+
+  "proxy": {
+    "enabled": true,
+    "urls": [
+      "user:pass@127.0.0.1:1080"
+    ],
+    "rotate_every": 50
+  },
+
+  "dkim": {
+    "enabled": true,
+    "wildcard": true,
+    "headers": ["from", "to", "subject", "date", "message-id", "mime-version", "content-type"],
+    "keys": [
+      {
+        "domain": "example.com",
+        "selector": "mail",
+        "wildcard": false,
+        "private_key": "-----BEGIN RSA PRIVATE KEY-----\n...\n-----END RSA PRIVATE KEY-----\n"
+      },
+      {
+        "domain": "",
+        "selector": "wild",
+        "wildcard": true,
+        "private_key": "-----BEGIN RSA PRIVATE KEY-----\n...\n-----END RSA PRIVATE KEY-----\n"
+      }
+    ]
+  },
+
+  "header": {
+    "disable_mask": 1,
+    "extra": [
+      { "Name": "X-Campaign", "Value": "2026-q4" }
+    ]
+  },
+
+  "from_fixed": false,
+  "from_email": "",
+  "from_name": ""
+}
