@@ -312,8 +312,8 @@ runSelfTest / startMockSMTP / dash
 | Date 抖动 | ✅ `deliver.JitteredDate`（向过去 0~180 分钟 + 秒抖动） |
 | HTML 实体变体 | ✅ 文本节点按概率输出 `&#xNN;`，渲染不变 |
 | 随机 X-Mailer | ✅ `RandomXMailer()`，未禁用时写入；位图 bit0 仍可禁用 |
-| 量子 TLS 降级重试 | ⏳ 待做（需在引擎里记录协商结果并换 profile 重试） |
-| TLS session 注入 | ⏳ 待做（`injectSession`，uTLS session ticket 复用） |
+| 量子 TLS 协商判定 | ✅ 握手后解析 ServerHello 的 `key_share`，判定是否 `X25519MLKEM768`；日志 tls_profile 追加 `+pq` |
+| TLS session 复用（`injectSession`） | ✅ `utls.ClientSessionCache`（按「主机\|指纹」分区）；**TLS1.2 下确认复用生效，TLS1.3 下 uTLS 不走 PSK**（能力边界，见第十节） |
 
 ### 批次 3（已完成大半）— P2 吞吐与稳定性
 
@@ -442,3 +442,42 @@ return pool.借出(this, host, helo, ct)
 | 不同 HELO | 各自建连（`TestFastPoolSeparateByHELO`） |
 | 某封失败 | 该连接丢弃，下次重建（`TestFastPoolDiscardOnFailure`） |
 | 任务结束 | `Frontend.Close()` 关池 |
+
+---
+
+## 十、量子 TLS 与会话复用（japroxy 证据 + 实现）
+
+japroxy 二进制里的相关符号与字符串：
+
+```
+X25519MLKEM768   ML-KEM-768   mlkem.nttElement   hpke.hybridKEM
+tls.ClientSessionCache   tls.PSKKeyExchangeModesExtension   psk_dhe_ke
+tls.SessionTicketExtension   tls.newSessionTicketMsgTLS13   tls.pskIdentity
+```
+
+即：量子能力来自 Go 标准库（1.24+ 默认启用 X25519MLKEM768），
+会话复用来自 `tls.ClientSessionCache`，没有自定义的"票据注入"逻辑。
+
+### 已实现
+
+| 能力 | 实现 |
+| --- | --- |
+| 后量子协商判定 | `parseServerHelloCurve` 解析 ServerHello 的 `key_share(0x0033)`，与 `X25519MLKEM768` 比对 |
+| 曲线记录 | `Result.Curve / Quantum`，写库时 `tls_profile` 追加 `/X25519MLKEM768+pq` |
+| 会话复用 | `TLSConfig.SessionCache` + `profileScopedCache`（按 `主机|指纹` 分区，避免不同 ClientHello 串用票据）|
+| 复用标记 | 命中时 `tls_profile` 追加 `+resume` |
+
+实测（本地 TLS 服务端，`TestSessionResumption`）：
+
+```
+TLS1.3：未复用（曲线=X25519MLKEM768）
+TLS1.2：会话复用生效（Resumed=true）
+```
+
+**结论**：uTLS 在 TLS1.2 下按 PSK 恢复，TLS1.3 下不发送 `pre_shared_key`（uTLS 的能力边界）。
+多数 MX 仍以 TLS1.2 为主，因此该机制在直投场景仍有收益；
+TLS1.3 目标以连接池复用（第九节）为主要省握手手段。
+
+> 未做「换 profile 重试」的量子降级：Go/uTLS 的 ClientHello 默认携带多个 key_share，
+> 服务端不支持混合组时会自行选经典组，实测未出现需要人工降级的失败。
+> 若后续出现 `handshake failure`，再按 `probe` 记录的结果切换 profile 重试。

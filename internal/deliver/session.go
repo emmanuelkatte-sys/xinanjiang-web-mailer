@@ -48,6 +48,9 @@ type Result struct {
 	TLSVersion string
 	Profile    string
 	JA3        string
+	Curve      string // 协商到的密钥交换曲线
+	Quantum    bool   // 是否后量子混合组
+	Resumed    bool   // 是否由 session ticket 恢复
 	Elapsed    time.Duration
 }
 
@@ -125,10 +128,11 @@ func (d *Delivery) sendTo(ctx context.Context, t mxTarget) Result {
 	tlsMode := normalizeTLSMode(d.TLSMode)
 	if tlsMode == config.TLSImplicit {
 		sess, err := HandshakeConn(ctx, raw, TLSConfig{
-			ServerName: d.sniName(mxHost),
-			Profile:    d.Profile,
-			Insecure:   true,
-			Timeout:    d.Timeout,
+			ServerName:   d.sniName(mxHost),
+			Profile:      d.Profile,
+			Insecure:     true,
+			Timeout:      d.Timeout,
+			SessionCache: true, CacheScope: d.sniName(mxHost),
 		})
 		if err != nil {
 			res.Stage, res.Error = StageTLS, err.Error()
@@ -136,6 +140,7 @@ func (d *Delivery) sendTo(ctx context.Context, t mxTarget) Result {
 			return finish()
 		}
 		res.TLSVersion, res.JA3, res.Profile = sess.Version, sess.JA3, sess.ClientID
+		res.Curve, res.Quantum, res.Resumed = QuantumCurveName(sess.CurveID), sess.Quantum, sess.Resumed
 		rw = sess.Conn
 	}
 
@@ -203,10 +208,11 @@ func (d *Delivery) sendTo(ctx context.Context, t mxTarget) Result {
 				}
 			} else {
 				tlsSess, err := HandshakeConn(ctx, rw, TLSConfig{
-					ServerName: d.sniName(mxHost),
-					Profile:    d.Profile,
-					Insecure:   true,
-					Timeout:    d.Timeout,
+					ServerName:   d.sniName(mxHost),
+					Profile:      d.Profile,
+					Insecure:     true,
+					Timeout:      d.Timeout,
+					SessionCache: true, CacheScope: d.sniName(mxHost),
 				})
 				if err != nil {
 					res.Stage, res.Error = StageStartTLS, err.Error()
@@ -214,6 +220,7 @@ func (d *Delivery) sendTo(ctx context.Context, t mxTarget) Result {
 					return finish()
 				}
 				res.TLSVersion, res.JA3, res.Profile = tlsSess.Version, tlsSess.JA3, tlsSess.ClientID
+				res.Curve, res.Quantum, res.Resumed = QuantumCurveName(tlsSess.CurveID), tlsSess.Quantum, tlsSess.Resumed
 				rw = tlsSess.Conn
 				sess = &smtpSession{conn: rw, timeout: d.Timeout}
 				// 升级后必须重新 EHLO
@@ -361,6 +368,7 @@ func (d *Delivery) sendPooled(ctx context.Context, t mxTarget) Result {
 	res := ch.Deliver(d.From, d.To, d.Message)
 	res.MXHost, res.HELO = ch.MXHost, ch.HELO
 	res.TLSVersion, res.Profile, res.JA3 = ch.TLSVersion, ch.Profile, ch.JA3
+	res.Curve, res.Quantum, res.Resumed = ch.Curve, ch.Quantum, ch.Resumed
 	if res.SMTPIP == "" {
 		res.SMTPIP = ch.SMTPIP
 	}

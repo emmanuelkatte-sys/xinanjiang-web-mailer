@@ -29,6 +29,9 @@ type Channel struct {
 	SMTPIP     string
 	HELO       string
 	TLSVersion string
+	Curve      string
+	Quantum    bool
+	Resumed    bool
 	Profile    string
 	JA3        string
 }
@@ -76,6 +79,7 @@ func OpenChannel(ctx context.Context, opt ChannelOptions) (*Channel, Result) {
 	if normalizeTLSMode(opt.TLSMode) == config.TLSImplicit {
 		sess, terr := HandshakeConn(ctx, raw, TLSConfig{
 			ServerName: hostOf(opt.HostPort), Profile: opt.Profile, Insecure: true, Timeout: opt.Timeout,
+			SessionCache: true, CacheScope: hostOf(opt.HostPort),
 		})
 		if terr != nil {
 			_ = raw.Close()
@@ -84,6 +88,7 @@ func OpenChannel(ctx context.Context, opt ChannelOptions) (*Channel, Result) {
 		}
 		rw = sess.Conn
 		res.TLSVersion, res.JA3, res.Profile = sess.Version, sess.JA3, sess.ClientID
+		res.Curve, res.Quantum, res.Resumed = QuantumCurveName(sess.CurveID), sess.Quantum, sess.Resumed
 	}
 
 	s := &smtpSession{conn: rw, timeout: opt.Timeout}
@@ -124,6 +129,7 @@ func OpenChannel(ctx context.Context, opt ChannelOptions) (*Channel, Result) {
 			} else {
 				sess, terr := HandshakeConn(ctx, rw, TLSConfig{
 					ServerName: hostOf(opt.HostPort), Profile: opt.Profile, Insecure: true, Timeout: opt.Timeout,
+					SessionCache: true, CacheScope: hostOf(opt.HostPort),
 				})
 				if terr != nil {
 					_ = rw.Close()
@@ -132,6 +138,7 @@ func OpenChannel(ctx context.Context, opt ChannelOptions) (*Channel, Result) {
 				}
 				rw = sess.Conn
 				res.TLSVersion, res.JA3, res.Profile = sess.Version, sess.JA3, sess.ClientID
+				res.Curve, res.Quantum, res.Resumed = QuantumCurveName(sess.CurveID), sess.Quantum, sess.Resumed
 				s = &smtpSession{conn: rw, timeout: opt.Timeout}
 				if code, msg, err = s.cmd("EHLO " + helo); err != nil || code != 250 {
 					_ = rw.Close()
@@ -159,6 +166,7 @@ func OpenChannel(ctx context.Context, opt ChannelOptions) (*Channel, Result) {
 		account: opt.Label, conn: rw, sess: s, lim: opt.PerConn,
 		MXHost: opt.HostPort, SMTPIP: res.SMTPIP,
 		HELO: helo, TLSVersion: res.TLSVersion, Profile: res.Profile, JA3: res.JA3,
+		Curve: res.Curve, Quantum: res.Quantum, Resumed: res.Resumed,
 	}
 	return ch, res
 }
@@ -169,6 +177,7 @@ func (c *Channel) Deliver(from string, rcpts []string, msg []byte) Result {
 	res := Result{
 		MXHost: c.MXHost, SMTPIP: c.SMTPIP, HELO: c.HELO,
 		TLSVersion: c.TLSVersion, Profile: c.Profile, JA3: c.JA3,
+		Curve: c.Curve, Quantum: c.Quantum, Resumed: c.Resumed,
 	}
 	finish := func() Result {
 		res.Elapsed = time.Since(start)

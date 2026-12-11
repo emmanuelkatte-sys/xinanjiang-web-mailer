@@ -116,6 +116,7 @@ func ProbeRelay(ctx context.Context, p RelayProbe) RelayProbeResult {
 		t0 = time.Now()
 		sess, terr := HandshakeConn(ctx, raw, TLSConfig{
 			ServerName: host, Profile: p.Profile, Insecure: true, Timeout: p.Timeout,
+			SessionCache: true, CacheScope: host,
 		})
 		if terr != nil {
 			res.Error = terr.Error()
@@ -180,6 +181,7 @@ func ProbeRelay(ctx context.Context, p RelayProbe) RelayProbeResult {
 			}
 			sess, terr := HandshakeConn(ctx, rw, TLSConfig{
 				ServerName: host, Profile: p.Profile, Insecure: true, Timeout: p.Timeout,
+				SessionCache: true, CacheScope: host,
 			})
 			if terr != nil {
 				res.Error = terr.Error()

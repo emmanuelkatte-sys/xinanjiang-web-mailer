@@ -269,11 +269,13 @@ func OpenDirectChannel(ctx context.Context, opt DirectOptions) (*Channel, error)
 	_ = raw.SetDeadline(time.Now().Add(opt.Timeout))
 
 	rw := net.Conn(raw)
-	var tlsVer, ja3, profile string
+	var tlsVer, ja3, profile, curveName string
+	var quantum, resumed bool
 	implicitTLS := strings.EqualFold(opt.TLSMode, "SSL") || strings.EqualFold(opt.TLSMode, "SMTPS")
 	if implicitTLS {
 		sess, terr := HandshakeConn(ctx, raw, TLSConfig{
 			ServerName: hostOnly(host), Profile: opt.Profile, Insecure: true, Timeout: opt.Timeout,
+			SessionCache: true, CacheScope: hostOnly(host),
 		})
 		if terr != nil {
 			_ = raw.Close()
@@ -281,6 +283,7 @@ func OpenDirectChannel(ctx context.Context, opt DirectOptions) (*Channel, error)
 		}
 		rw = sess.Conn
 		tlsVer, ja3, profile = sess.Version, sess.JA3, sess.ClientID
+		curveName, quantum, resumed = QuantumCurveName(sess.CurveID), sess.Quantum, sess.Resumed
 	}
 
 	s := &smtpSession{conn: rw, timeout: opt.Timeout}
@@ -317,6 +320,7 @@ func OpenDirectChannel(ctx context.Context, opt DirectOptions) (*Channel, error)
 		}
 		sess, terr := HandshakeConn(ctx, rw, TLSConfig{
 			ServerName: hostOnly(host), Profile: opt.Profile, Insecure: true, Timeout: opt.Timeout,
+			SessionCache: true, CacheScope: hostOnly(host),
 		})
 		if terr != nil {
 			_ = rw.Close()
@@ -324,6 +328,7 @@ func OpenDirectChannel(ctx context.Context, opt DirectOptions) (*Channel, error)
 		}
 		rw = sess.Conn
 		tlsVer, ja3, profile = sess.Version, sess.JA3, sess.ClientID
+		curveName, quantum, resumed = QuantumCurveName(sess.CurveID), sess.Quantum, sess.Resumed
 		s = &smtpSession{conn: rw, timeout: opt.Timeout}
 		if code, text, err = s.cmd("EHLO " + helo); err != nil || code != 250 {
 			_ = rw.Close()
@@ -338,6 +343,7 @@ func OpenDirectChannel(ctx context.Context, opt DirectOptions) (*Channel, error)
 		account: host, conn: rw, sess: s, lim: opt.Quota,
 		MXHost: host, SMTPIP: hostOnly(host),
 		HELO: helo, TLSVersion: tlsVer, Profile: profile, JA3: ja3,
+		Curve: curveName, Quantum: quantum, Resumed: resumed,
 	}
 	_ = start
 	return ch, nil

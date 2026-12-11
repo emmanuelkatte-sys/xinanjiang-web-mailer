@@ -63,7 +63,15 @@ type TLSConfig struct {
 	Profile    string        // ProfileLabels 之一
 	Insecure   bool          // 跳过证书校验（直投 MX 时通常为 true）
 	MinVersion uint16        // 0 时取 TLS1.2
+	MaxVersion uint16        // 0 时不限（用于固定 TLS1.2 做会话复用验证）
 	Timeout    time.Duration // 握手超时
+
+	// SessionCache 启用会话复用（对齐原版 main.injectSession）：
+	// 首次握手拿 session ticket，后续同 (指纹, 主机) 直接 PSK 恢复，
+	// 客户端会发送 pre_shared_key + psk_dhe_ke 扩展。
+	SessionCache bool
+	// CacheScope 是会话缓存的分区前缀（通常填目标主机，避免跨主机串用）。
+	CacheScope string
 }
 
 // TLSSession 是握手结果与指纹。
@@ -74,6 +82,9 @@ type TLSSession struct {
 	JA3        string
 	Version    string
 	CipherSuit string
+	CurveID    uint16 // 协商到的密钥交换曲线
+	Quantum    bool   // 是否后量子混合组（X25519MLKEM768）
+	Resumed    bool   // 是否由 session ticket 恢复
 }
 
 // HandshakeConn 在既有的 net.Conn 上完成 uTLS 握手并导出 JA3。
@@ -94,6 +105,10 @@ func HandshakeConn(ctx context.Context, raw net.Conn, cfg TLSConfig) (*TLSSessio
 		ServerName:         cfg.ServerName,
 		InsecureSkipVerify: cfg.Insecure,
 		MinVersion:         minV,
+		MaxVersion:         cfg.MaxVersion,
+	}
+	if cfg.SessionCache {
+		tcfg.ClientSessionCache = profileScopedCache{scope: cfg.CacheScope + "|" + id.Str()}
 	}
 	u := utls.UClient(raw, tcfg, id)
 	if err := u.BuildHandshakeState(); err != nil {
@@ -114,6 +129,11 @@ func HandshakeConn(ctx context.Context, raw net.Conn, cfg TLSConfig) (*TLSSessio
 		return nil, fmt.Errorf("TLS 握手失败：%w", err)
 	}
 	st := u.ConnectionState()
+	// uTLS 的 ConnectionState 不带 CurveID，从 ServerHello 的 key_share 扩展解析
+	var curveID uint16
+	if sh := u.HandshakeState.ServerHello; sh != nil {
+		curveID = parseServerHelloCurve(sh.Raw)
+	}
 	return &TLSSession{
 		Conn:       u,
 		Profile:    label,
@@ -121,6 +141,9 @@ func HandshakeConn(ctx context.Context, raw net.Conn, cfg TLSConfig) (*TLSSessio
 		JA3:        ja3,
 		Version:    TLSVersionName(st.Version),
 		CipherSuit: tls.CipherSuiteName(st.CipherSuite),
+		CurveID:    curveID,
+		Quantum:    isQuantumCurve(tls.CurveID(curveID)),
+		Resumed:    st.DidResume,
 	}, nil
 }
 
@@ -307,4 +330,105 @@ func GenerateSelfSigned(cn string) (tls.Certificate, error) {
 		return tls.Certificate{}, fmt.Errorf("签发证书失败：%w", err)
 	}
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: tmpl}, nil
+}
+
+// ── 会话复用与后量子判定 ──
+
+// globalSessionCache 是进程级 LRU（对齐原版 tls.ClientSessionCache 的用法）。
+var globalSessionCache = utls.NewLRUClientSessionCache(512)
+
+// profileScopedCache 按「目标主机|指纹」隔离 session，避免不同指纹共用票据
+// （不同 ClientHello 的 PSK 绑定参数不可互换）。
+type profileScopedCache struct{ scope string }
+
+func (c profileScopedCache) Get(key string) (*utls.ClientSessionState, bool) {
+	return globalSessionCache.Get(c.scope + "|" + key)
+}
+
+func (c profileScopedCache) Put(key string, st *utls.ClientSessionState) {
+	globalSessionCache.Put(c.scope+"|"+key, st)
+}
+
+// isQuantumCurve 判断协商到的密钥交换是否为后量子混合组。
+//
+// Go 1.24+ 默认启用 X25519MLKEM768；对端不支持时会退回 X25519 等经典组。
+func isQuantumCurve(id tls.CurveID) bool {
+	return id == tls.X25519MLKEM768
+}
+
+// QuantumCurveName 返回曲线名，供日志展示。
+func QuantumCurveName(id uint16) string {
+	switch tls.CurveID(id) {
+	case tls.X25519MLKEM768:
+		return "X25519MLKEM768"
+	case tls.X25519:
+		return "X25519"
+	case tls.CurveP256:
+		return "P-256"
+	case tls.CurveP384:
+		return "P-384"
+	case tls.CurveP521:
+		return "P-521"
+	case 0:
+		return "" // TLS1.2 无 key_share 扩展
+	default:
+		return "curve-" + itoaSm(int(id))
+	}
+}
+
+// parseServerHelloCurve 从 ServerHello 的 key_share(0x0033) 扩展里取协商的曲线组。
+//
+// raw 可能是完整握手消息（含 4 字节头）或仅消息体，两种都兼容。
+// 返回 0 表示没找到 key_share（TLS1.2 或服务端未发）。
+func parseServerHelloCurve(raw []byte) uint16 {
+	if len(raw) < 38 {
+		return 0
+	}
+	// 跳过可选的 handshake header (type=2, 3 字节长度)
+	p := 0
+	if raw[0] == 2 && int(raw[1])<<16|int(raw[2])<<8|int(raw[3]) == len(raw)-4 {
+		p = 4
+	}
+	if p+2 > len(raw) {
+		return 0
+	}
+	p += 2 // legacy_version
+	if p+32 > len(raw) {
+		return 0
+	}
+	p += 32 // random
+	if p >= len(raw) {
+		return 0
+	}
+	sidLen := int(raw[p])
+	p++
+	p += sidLen
+	if p+3 > len(raw) {
+		return 0
+	}
+	p += 2 // cipher_suite
+	p++    // compression_method
+	if p+2 > len(raw) {
+		return 0
+	}
+	extLen := int(raw[p])<<8 | int(raw[p+1])
+	p += 2
+	end := p + extLen
+	if end > len(raw) {
+		end = len(raw)
+	}
+	for p+4 <= end {
+		typ := uint16(raw[p])<<8 | uint16(raw[p+1])
+		l := int(raw[p+2])<<8 | int(raw[p+3])
+		p += 4
+		if p+l > end {
+			return 0
+		}
+		// 0x0033 = key_share: group(2) || len(2) || key
+		if typ == 0x0033 && l >= 2 {
+			return uint16(raw[p])<<8 | uint16(raw[p+1])
+		}
+		p += l
+	}
+	return 0
 }

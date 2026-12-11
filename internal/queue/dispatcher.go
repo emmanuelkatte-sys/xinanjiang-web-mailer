@@ -620,6 +620,16 @@ func (r *runner) process(ctx context.Context, item store.TaskItem) bool {
 			res.Error = strings.TrimSpace(res.Error + " | 尝试：" + strings.Join(res.MXTried, ", "))
 		}
 		heloName, tlsProfile, ja3 = res.HELO, res.Profile, res.JA3
+		// 记录后量子协商与会话复用（对齐原版 记录无量子 / injectSession 的观察口径）
+		if res.Curve != "" {
+			tlsProfile = tlsProfile + "/" + res.Curve
+		}
+		if res.Resumed {
+			tlsProfile += "+resume"
+		}
+		if res.Quantum {
+			tlsProfile += "+pq"
+		}
 		logEntry.Account = account.Name
 		_ = r.d.db.MarkAccountResult(ctx, account.ID, res.OK, r.settings.FailThreshold)
 	} else {

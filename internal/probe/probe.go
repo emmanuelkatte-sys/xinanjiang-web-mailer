@@ -163,10 +163,11 @@ func StartTLS(ctx context.Context, target string, opt Options) Item {
 		return it
 	}
 	sess, err := deliver.HandshakeConn(ctx, conn, deliver.TLSConfig{
-		ServerName: host,
-		Profile:    opt.Profile,
-		Insecure:   true,
-		Timeout:    opt.timeout(),
+		ServerName:   host,
+		Profile:      opt.Profile,
+		Insecure:     true,
+		Timeout:      opt.timeout(),
+		SessionCache: true, CacheScope: host,
 	})
 	if err != nil {
 		it.Error = err.Error()
