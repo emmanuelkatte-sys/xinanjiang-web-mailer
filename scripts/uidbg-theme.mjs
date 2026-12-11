@@ -1,0 +1,58 @@
+// 亮色主题截图：登录 → 切 light → 截概览与设置
+import { writeFileSync, mkdirSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { setTimeout as sleep } from 'node:timers/promises';
+
+const base = process.argv[2] || 'http://127.0.0.1:18080';
+const outDir = process.argv[3] || 'debug/shots-theme';
+const chromePath = process.argv[4] || 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+const email = process.env.XJ_ADMIN_EMAIL || 'admin@localhost';
+const password = process.env.XJ_ADMIN_PASSWORD || 'XjTest2026!';
+const port = 9336;
+mkdirSync(outDir, { recursive: true });
+
+const chrome = spawn(chromePath, ['--headless=new', `--remote-debugging-port=${port}`,
+  '--remote-allow-origins=*', '--no-first-run', '--disable-gpu', '--hide-scrollbars',
+  '--window-size=1440,980', `--user-data-dir=${process.cwd()}/debug/chrome-theme`, 'about:blank'], { stdio: 'ignore' });
+
+class CDP {
+  constructor(u) { this.ws = new WebSocket(u); this.id = 0; this.p = new Map();
+    this.ws.addEventListener('message', (e) => { const m = JSON.parse(e.data);
+      if (m.id && this.p.has(m.id)) { const { res, rej } = this.p.get(m.id); this.p.delete(m.id);
+        m.error ? rej(new Error(JSON.stringify(m.error))) : res(m.result); } }); }
+  ready() { return new Promise((r, j) => { this.ws.addEventListener('open', r); this.ws.addEventListener('error', () => j(new Error('ws'))); }); }
+  send(method, params = {}) { const id = ++this.id;
+    return new Promise((res, rej) => { this.p.set(id, { res, rej });
+      this.ws.send(JSON.stringify({ id, method, params }));
+      setTimeout(() => { if (this.p.delete(id)) rej(new Error('timeout ' + method)); }, 20000); }); }
+}
+
+const ev = async (cdp, expr) => (await cdp.send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true })).result?.value;
+
+async function main() {
+  for (let i = 0; i < 60; i++) { try { if ((await fetch(`http://127.0.0.1:${port}/json/version`)).ok) break; } catch (_) {} await sleep(250); }
+  const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+  const t = list.find((x) => x.type === 'page');
+  const cdp = new CDP(t.webSocketDebuggerUrl);
+  await cdp.ready();
+  await cdp.send('Page.enable'); await cdp.send('Runtime.enable');
+
+  await cdp.send('Page.navigate', { url: base + '/' });
+  await sleep(900);
+  await ev(cdp, `fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:${JSON.stringify(email)},password:${JSON.stringify(password)}})})`);
+  await cdp.send('Page.navigate', { url: `${base}/?r=${Date.now()}#overview` });
+  await sleep(1500);
+  await ev(cdp, `localStorage.setItem('xj-theme','light'); location.reload();`);
+  await sleep(2000);
+
+  for (const [route, name] of [['overview', 'light-overview'], ['tasks', 'light-tasks'], ['settings', 'light-settings'], ['smtp', 'light-smtp']]) {
+    await ev(cdp, `location.hash='#${route}'`);
+    await sleep(1100);
+    const { data } = await cdp.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true });
+    writeFileSync(`${outDir}/${name}.png`, Buffer.from(data, 'base64'));
+  }
+  console.log(JSON.stringify({ ok: true, dir: outDir }));
+  cdp.ws.close();
+}
+main().catch((e) => { console.error('失败', e.message); process.exitCode = 1; })
+  .finally(async () => { await sleep(300); chrome.kill(); });

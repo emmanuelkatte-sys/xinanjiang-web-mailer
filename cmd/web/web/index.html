@@ -1,37 +1,96 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="dark">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>新安江 · Web 发件平台</title>
+<meta name="color-scheme" content="dark light" />
+<title>新安江 · Web 发件</title>
 <link rel="stylesheet" href="/style.css" />
 </head>
 <body>
+
+<!-- ── 登录 ─────────────────────────────────────────────────────────── -->
 <div id="login" class="login-wrap">
-  <form id="login-form" class="login-card">
+  <div class="login-card">
+    <div class="login-logo">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>
+      </svg>
+    </div>
     <h1>新安江 · Web 发件</h1>
-    <p class="muted">邮局中继 / MX 直投 / 队列调度</p>
-    <label>邮箱<input name="email" type="email" autocomplete="username" required value="admin@localhost" /></label>
-    <label>密码<input name="password" type="password" autocomplete="current-password" required /></label>
-    <button type="submit">登录</button>
-    <p id="login-err" class="err"></p>
-  </form>
+    <p class="login-sub">邮局中继 · MX 直投 · 队列调度</p>
+    <form id="login-form" class="login-form">
+      <label class="field">
+        <span class="field-label">邮箱</span>
+        <input class="input" name="email" type="email" autocomplete="username" required value="admin@localhost" />
+      </label>
+      <label class="field">
+        <span class="field-label">密码</span>
+        <input class="input" name="password" type="password" autocomplete="current-password" required placeholder="请输入密码" />
+      </label>
+      <button class="btn btn-primary btn-block" type="submit">登录控制台</button>
+      <p id="login-err" style="color:var(--err);font-size:12.5px;min-height:18px;margin:0"></p>
+    </form>
+    <div class="login-foot">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+        <circle cx="12" cy="12" r="9"/><path d="M12 8v5"/><path d="M12 16.5h.01"/>
+      </svg>
+      首次部署请使用启动时打印的管理员账号
+    </div>
+  </div>
 </div>
 
+<!-- ── 主界面 ───────────────────────────────────────────────────────── -->
 <div id="shell" class="shell" hidden>
-  <header class="topbar">
-    <div class="brand">新安江 · Web 发件</div>
-    <div class="topbar-right">
-      <span id="who" class="muted"></span>
-      <button id="logout" class="ghost">退出</button>
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-mark">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+          <path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>
+        </svg>
+      </div>
+      <div>
+        <div class="brand-name">新安江</div>
+        <div class="brand-sub">WEB MAILER</div>
+      </div>
     </div>
-  </header>
-  <div class="body">
+
     <nav class="nav" id="nav"></nav>
-    <main id="view" class="view"></main>
+
+    <div class="sidebar-foot">
+      <div class="user-chip">
+        <div class="avatar" id="avatar">A</div>
+        <div class="user-meta" style="flex:1">
+          <div class="user-name" id="who"></div>
+          <div class="user-role" id="who-role"></div>
+        </div>
+        <button class="btn btn-ghost btn-icon btn-sm" id="logout" title="退出登录">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+  </aside>
+
+  <div class="main">
+    <header class="topbar">
+      <div class="topbar-title" id="page-title">概览</div>
+      <div class="topbar-crumb" id="page-crumb"></div>
+      <div class="topbar-spacer"></div>
+      <div class="topbar-actions">
+        <button class="btn btn-ghost btn-icon btn-sm" id="theme-toggle" title="切换主题">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+    <main id="view" class="page"></main>
   </div>
-  <div id="toast" class="toast" hidden></div>
 </div>
+
+<div id="toast" class="toast" hidden></div>
 
 <script src="/app.js"></script>
 </body>
