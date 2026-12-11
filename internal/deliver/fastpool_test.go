@@ -39,7 +39,7 @@ func TestFastPoolReuse(t *testing.T) {
 	host := mock.Host() + ":" + itoaT(mock.Port())
 
 	for i := 0; i < 3; i++ {
-		ch, err := pool.Borrow(ctx, host, "helo.example.com")
+		ch, err := pool.Borrow(ctx, host, "helo.example.com", "")
 		if err != nil {
 			t.Fatalf("第 %d 次 Borrow: %v", i+1, err)
 		}
@@ -68,7 +68,7 @@ func TestFastPoolQuota(t *testing.T) {
 	host := mock.Host() + ":" + itoaT(mock.Port())
 
 	for i := 0; i < 5; i++ {
-		ch, err := pool.Borrow(ctx, host, "helo.example.com")
+		ch, err := pool.Borrow(ctx, host, "helo.example.com", "")
 		if err != nil {
 			t.Fatalf("Borrow: %v", err)
 		}
@@ -91,7 +91,7 @@ func TestFastPoolSeparateByHELO(t *testing.T) {
 	host := mock.Host() + ":" + itoaT(mock.Port())
 
 	for _, h := range []string{"a.example.net", "b.example.net"} {
-		ch, err := pool.Borrow(ctx, host, h)
+		ch, err := pool.Borrow(ctx, host, h, "")
 		if err != nil {
 			t.Fatalf("Borrow(%s): %v", h, err)
 		}
@@ -112,13 +112,13 @@ func TestFastPoolDiscardOnFailure(t *testing.T) {
 	ctx := context.Background()
 	host := mock.Host() + ":" + itoaT(mock.Port())
 
-	ch, err := pool.Borrow(ctx, host, "h.example.com")
+	ch, err := pool.Borrow(ctx, host, "h.example.com", "")
 	if err != nil {
 		t.Fatalf("Borrow: %v", err)
 	}
 	// 主动标记失败：连接应被丢弃
 	pool.Return(host, "h.example.com", ch, false)
-	ch2, err := pool.Borrow(ctx, host, "h.example.com")
+	ch2, err := pool.Borrow(ctx, host, "h.example.com", "")
 	if err != nil {
 		t.Fatalf("Borrow 2: %v", err)
 	}

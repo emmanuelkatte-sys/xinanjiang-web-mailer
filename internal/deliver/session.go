@@ -82,7 +82,8 @@ type Delivery struct {
 	RelayHostPort string
 	RelayAuth     *Auth
 
-	Insecure bool // TLS 跳过校验证书
+	Insecure bool   // TLS 跳过校验证书
+	SNI      string // 握手域（TLS SNI）；空则用 MX 主机名
 
 	// Pool 非空且 Direct 为真时，直投走连接池（对齐原版 特快连接池）。
 	Pool *FastPool
@@ -358,7 +359,7 @@ func (d *Delivery) sendPooled(ctx context.Context, t mxTarget) Result {
 	if helo == "" {
 		helo = "localhost"
 	}
-	ch, err := d.Pool.Borrow(ctx, t.Host, helo)
+	ch, err := d.Pool.Borrow(ctx, t.Host, helo, d.SNI)
 	if err != nil {
 		return Result{
 			Stage: StageConnect, Error: err.Error(), Retryable: true,
@@ -454,6 +455,11 @@ func (d *Delivery) Send(ctx context.Context) Result {
 }
 
 func (d *Delivery) sniName(fallback string) string {
+	// 原版直投 SNI 用「握手域」（随机日本域名，按特快轮换间隔固定），
+	// 未配置时回退收件域，再回退目标主机。
+	if s := strings.TrimSpace(d.SNI); s != "" {
+		return s
+	}
 	if d.MXDomain != "" {
 		return d.MXDomain
 	}

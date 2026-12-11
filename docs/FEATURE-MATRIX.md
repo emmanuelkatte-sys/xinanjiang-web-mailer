@@ -542,6 +542,30 @@ return _线程HELO;                              // ← 每 50 封才换一次
 修复：`engine.Frontend.nextHELO()` 实现同款周期逻辑（`PoolQuota` 即周期），
 `deliverMessage` 改用它。新增 `TestHELOCycle` / `TestHELOCycleStableWithinPeriod`。
 
+### 根因 3：直投 SNI 用的是「握手域」而不是 MX 主机名
+
+`特快投递一次` 在调用 `特快通道.投递` 之前决定传给它的第 4 个参数：
+
+```
+if (设置.特快HELO模式 == 默认值) 握手域 = 取线程握手域();     // HELO生成.随机JP握手()
+else if (线程HELO 为空 || 线程HELO == "localhost") 握手域 = 收件域
+else                                             握手域 = 线程HELO
+特快通道.投递(msg, 收件域, 设置, 握手域, 连接超时*1000, ct, _特快池)
+```
+
+`取线程握手域` 与 `取线程HELO` 是同构的三元组（值 / 批次 / 计数），周期同为
+`Math.Max(1, 特快轮换间隔)`，生成源是 `随机JP握手()` =
+`_品牌主体[随机] + "." + _顶级域[随机]`，其中 `_品牌主体` 60 个日本品牌、
+`_顶级域` = `jp / co.jp / ne.jp / or.jp`。
+
+这个值最终进 `特快连接池.借出(mx, 握手域, ct)`，再到隧道行第 3 段 —— 即
+**japroxy 用它做 TLS SNI**，让对端看到的是 `rakuten.ne.jp` 这类域名，
+而不是 MX 主机名或收件域。
+
+修复：`helo.HandshakeDomain()`（60 品牌 × 4 顶级域）+ `engine.Frontend.nextHandshakeDomain()`
+（同周期）+ `Delivery.SNI` / `FastPool` 传递链；`sniName` 优先级改为
+「握手域 → 收件域 → 目标主机」。
+
 ### 隧道契约（已确认，用于对照）
 
 `特快代理.连隧道` 的 IL 显示它向 japroxy 本地端口写一行 Tab 分隔文本：

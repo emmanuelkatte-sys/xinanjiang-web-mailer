@@ -40,6 +40,30 @@ type Frontend struct {
 	heloMu    sync.Mutex
 	heloVal   string
 	heloCount int64
+
+	// 握手域周期（对齐原版 任务管理器.取线程握手域）：
+	// 与 HELO 同周期，作为直投的 TLS SNI。
+	hsMu    sync.Mutex
+	hsVal   string
+	hsCount int64
+}
+
+// nextHandshakeDomain 返回本封使用的握手域（TLS SNI）。
+//
+// 原版：特快HELO模式 为默认值时用 HELO生成.随机JP握手()，
+// 并且每「特快轮换间隔」封换一次。
+func (f *Frontend) nextHandshakeDomain() string {
+	period := f.cfg.PoolQuota
+	if period <= 0 {
+		period = 1
+	}
+	f.hsMu.Lock()
+	defer f.hsMu.Unlock()
+	if f.hsVal == "" || f.hsCount%int64(period) == 0 {
+		f.hsVal = helo.HandshakeDomain()
+	}
+	f.hsCount++
+	return f.hsVal
 }
 
 // nextHELO 返回本封使用的 HELO。

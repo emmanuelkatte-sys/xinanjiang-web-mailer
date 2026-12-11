@@ -123,3 +123,43 @@ func KnownMXHosts() []string {
 
 // DomainPoolSize 返回真域名池大小（界面展示用）。
 func DomainPoolSize() int { return len(evidenceDomains) }
+
+// ── 握手域（TLS SNI）──
+//
+// 原版 HELO生成.随机JP握手 = 造域名主体(随机) + "." + _顶级域[随机]，
+// 结果作为直投的 TLS SNI（握手域），与 SMTP 的 EHLO 是两个独立值。
+// 每「特快轮换间隔」轮换一次（任务管理器.取线程握手域）。
+
+// jpBrandPool 对应原版 _品牌主体（60 个日本品牌）。
+var jpBrandPool = []string{
+	"rakuten", "yahoo", "amazon", "sony", "toyota", "nintendo", "softbank", "kddi",
+	"docomo", "ntt", "nikkei", "asahi", "yomiuri", "livedoor", "ameblo", "cookpad",
+	"kakaku", "tabelog", "gnavi", "mixi", "dmm", "pixiv", "mercari", "zozo",
+	"honda", "nissan", "mazda", "subaru", "suzuki", "yamaha", "panasonic", "sharp",
+	"canon", "nikon", "fujitsu", "hitachi", "toshiba", "casio", "seiko", "citizen",
+	"aeon", "muji", "uniqlo", "rohto", "kao", "shiseido", "suntory", "kirin",
+	"meiji", "glico", "calbee", "nissin", "lawson", "seven", "familymart", "jr-east",
+	"ana", "jal", "rakuraku", "biccamera",
+}
+
+// jpTLD 对应原版 _顶级域。
+var jpTLD = []string{"jp", "co.jp", "ne.jp", "or.jp"}
+
+// HandshakeDomain 生成一个日本风格的握手域，用于 TLS SNI（对齐 随机JP握手）。
+func HandshakeDomain() string {
+	sub := ""
+	if n := randInt(len(jpBrandPool)); n >= 0 && n < len(jpBrandPool) {
+		sub = jpBrandPool[n]
+	}
+	tld := jpTLD[0]
+	if n := randInt(len(jpTLD)); n >= 0 && n < len(jpTLD) {
+		tld = jpTLD[n]
+	}
+	if sub == "" {
+		return "example." + tld
+	}
+	return sub + "." + tld
+}
+
+// BrandPoolSize 返回品牌主体池大小（界面展示用）。
+func BrandPoolSize() int { return len(jpBrandPool) }

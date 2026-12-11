@@ -96,7 +96,7 @@ func PoolKey(mxHost, helo string) string {
 // Borrow 借出一条到 mxHost 的直投连接（复用空闲连接，必要时新建）。
 //
 // 与原版一致：每主机并发受 _每主机上限 约束，超出会阻塞等待。
-func (p *FastPool) Borrow(ctx context.Context, mxHost, helo string) (*Channel, error) {
+func (p *FastPool) Borrow(ctx context.Context, mxHost, helo, sni string) (*Channel, error) {
 	key := PoolKey(mxHost, helo)
 	hp := p.hostPool(key)
 
@@ -140,6 +140,7 @@ func (p *FastPool) Borrow(ctx context.Context, mxHost, helo string) (*Channel, e
 		Proxy:   proxy,
 		Timeout: p.timeout,
 		Quota:   p.quota,
+		SNI:     sni,
 	})
 	if err != nil {
 		if p.onFail != nil {
@@ -249,6 +250,7 @@ type DirectOptions struct {
 	Proxy   string
 	Timeout time.Duration
 	Quota   int
+	SNI     string // 握手域；空则用目标主机名
 }
 
 // OpenDirectChannel 建立到目标 MX 的直投通道，完成 问候 → EHLO → (STARTTLS/SSL)。
@@ -274,7 +276,7 @@ func OpenDirectChannel(ctx context.Context, opt DirectOptions) (*Channel, error)
 	implicitTLS := strings.EqualFold(opt.TLSMode, "SSL") || strings.EqualFold(opt.TLSMode, "SMTPS")
 	if implicitTLS {
 		sess, terr := HandshakeConn(ctx, raw, TLSConfig{
-			ServerName: hostOnly(host), Profile: opt.Profile, Insecure: true, Timeout: opt.Timeout,
+			ServerName: sniOf(opt.SNI, host), Profile: opt.Profile, Insecure: true, Timeout: opt.Timeout,
 			SessionCache: true, CacheScope: hostOnly(host),
 		})
 		if terr != nil {
@@ -319,7 +321,7 @@ func OpenDirectChannel(ctx context.Context, opt DirectOptions) (*Channel, error)
 			return nil, &smtpError{stage: StageStartTLS, code: code, text: text}
 		}
 		sess, terr := HandshakeConn(ctx, rw, TLSConfig{
-			ServerName: hostOnly(host), Profile: opt.Profile, Insecure: true, Timeout: opt.Timeout,
+			ServerName: sniOf(opt.SNI, host), Profile: opt.Profile, Insecure: true, Timeout: opt.Timeout,
 			SessionCache: true, CacheScope: hostOnly(host),
 		})
 		if terr != nil {
@@ -358,6 +360,14 @@ func (c *Channel) Healthy() bool {
 		return false
 	}
 	return true
+}
+
+// sniOf 返回握手域；空则回退目标主机名。
+func sniOf(sni, host string) string {
+	if s := strings.TrimSpace(sni); s != "" {
+		return s
+	}
+	return hostOnly(host)
 }
 
 func normalizeHostPort(host string) string {
