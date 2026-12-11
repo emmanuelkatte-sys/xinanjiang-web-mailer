@@ -262,8 +262,17 @@ func (d *Dispatcher) run(ctx context.Context, st *runState) {
 			wg.Add(1)
 			go func(it store.TaskItem) {
 				defer wg.Done()
-				st.active.Add(1)
-				defer st.active.Add(-1)
+				// 单封异常不得带崩整个进程：兜底记失败并继续。
+				defer func() {
+					if rec := recover(); rec != nil {
+						_ = d.db.InsertSendLog(context.Background(), store.SendLog{
+							TaskID: st.taskID, ItemID: it.ID, Recipient: it.Recipient,
+							Stage: "panic", Error: fmt.Sprintf("worker panic: %v", rec),
+						})
+						_ = d.db.FinishItem(context.Background(), it.ID, config.StateFail, 0,
+							fmt.Sprintf("内部错误：%v", rec), "", nil)
+					}
+				}()
 				ok := runner.process(ctx, it)
 				st.meter.Mark()
 				if ok {
@@ -436,6 +445,9 @@ func (r *runner) process(ctx context.Context, item store.TaskItem) bool {
 	if !r.limiter.Wait(ctx.Done()) {
 		return false
 	}
+	// “活跃线程”只统计真正在投递中的封数（不含排队等待限速的）。
+	r.st.active.Add(1)
+	defer r.st.active.Add(-1)
 	start := time.Now()
 
 	// 选通道
@@ -488,6 +500,7 @@ func (r *runner) process(ctx context.Context, item store.TaskItem) bool {
 		SenderDomain: domainOf(from),
 		ReplyTo:      from,
 		ToEmail:      rcpt,
+		ToName:       item.RcptName,
 		ToDomain:     rcptDomain,
 		Seq:          item.Seq,
 		BatchID:      fmt.Sprintf("T%d", r.task.ID),
@@ -573,6 +586,11 @@ func (r *runner) process(ctx context.Context, item store.TaskItem) bool {
 		logEntry.Account = account.Name
 		_ = r.d.db.MarkAccountResult(ctx, account.ID, res.OK, r.settings.FailThreshold)
 	} else {
+		if r.local == nil {
+			// 防御：模式与通道不一致时不得空指针崩进程。
+			r.finish(item, config.StateFail, 0, "引擎前端未就绪：发件模式与投递通道不一致，请检查设置", "", nil, start, logEntry)
+			return false
+		}
 		res, lerr := r.local.Send(from, []string{rcpt}, built)
 		if lerr != nil {
 			errText = "本地引擎错误：" + lerr.Error()

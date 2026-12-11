@@ -185,7 +185,7 @@ function renderOverview(sum, tasks) {
       ${t.last_error ? `<span class="err">${esc(t.last_error)}</span>` : ''}
     </div>
     <div class="bar"><i style="width:${pct}%"></i></div>
-    <div class="hint">总进度 ${pct}%（已处理 ${done}/${total}）</div>
+    <div class="hint" id="progress-hint">总进度 ${pct}%（已处理 ${done}/${total}）</div>
     <div class="metrics" style="margin-top:14px">
       ${metric('成功', c.ok || 0, 'ok')}
       ${metric('失败', c.fail || 0, 'fail')}
@@ -291,6 +291,8 @@ function applyCounters(c) {
   const pct = total ? Math.round((done * 100) / total) : 0;
   const bar = $('#view .bar > i');
   if (bar) bar.style.width = pct + '%';
+  const hint = document.getElementById('progress-hint');
+  if (hint && total > 0) hint.textContent = `总进度 ${pct}%（已处理 ${done}/${total}）`;
   setText('m-ok', c.ok || 0);
   setText('m-fail', c.fail || 0);
   setText('m-no_such', c.no_such || 0);

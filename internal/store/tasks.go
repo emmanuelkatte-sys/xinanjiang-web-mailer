@@ -31,7 +31,7 @@ func (d *DB) CreateTask(ctx context.Context, in CreateTaskInput) (Task, error) {
 	if in.Mode == "" {
 		in.Mode = in.Settings.Mode
 	}
-	emails, err := d.PendingRecipientEmails(ctx, in.ListID)
+	emails, err := d.PendingRecipients(ctx, in.ListID)
 	if err != nil {
 		return t, err
 	}
@@ -61,14 +61,14 @@ func (d *DB) CreateTask(ctx context.Context, in CreateTaskInput) (Task, error) {
 		return t, err
 	}
 	stmt, err := tx.PrepareContext(ctx,
-		`INSERT INTO task_items(task_id, seq, recipient, state, attempts, last_code, last_error, updated_at)
-		 VALUES(?,?,?,?,0,0,'',?)`)
+		`INSERT INTO task_items(task_id, seq, recipient, rcpt_name, state, attempts, last_code, last_error, updated_at)
+		 VALUES(?,?,?,?,?,0,0,'',?)`)
 	if err != nil {
 		return t, err
 	}
 	defer stmt.Close()
 	for i, e := range emails {
-		if _, err := stmt.ExecContext(ctx, taskID, i+1, e, config.StatePending, now); err != nil {
+		if _, err := stmt.ExecContext(ctx, taskID, i+1, e.Email, e.Name, config.StatePending, now); err != nil {
 			return t, err
 		}
 	}
@@ -246,7 +246,7 @@ func (d *DB) ClaimItems(ctx context.Context, taskID int64, limit int) ([]TaskIte
 func (d *DB) itemsByIDs(ctx context.Context, ids []int64) ([]TaskItem, error) {
 	q, args := inClause(ids)
 	rows, err := d.sql.QueryContext(ctx, `
-		SELECT id, task_id, seq, recipient, state, attempts, last_code, last_error, account_id, message_id, updated_at
+		SELECT id, task_id, seq, recipient, rcpt_name, state, attempts, last_code, last_error, account_id, message_id, updated_at
 		FROM task_items WHERE id IN (`+q+`) ORDER BY seq`, args...)
 	if err != nil {
 		return nil, err
@@ -266,7 +266,7 @@ func (d *DB) itemsByIDs(ctx context.Context, ids []int64) ([]TaskItem, error) {
 func scanItem(r rowScanner) (TaskItem, error) {
 	var it TaskItem
 	var acc sql.NullInt64
-	err := r.Scan(&it.ID, &it.TaskID, &it.Seq, &it.Recipient, &it.State, &it.Attempts,
+	err := r.Scan(&it.ID, &it.TaskID, &it.Seq, &it.Recipient, &it.RcptName, &it.State, &it.Attempts,
 		&it.LastCode, &it.LastError, &acc, &it.MessageID, &it.UpdatedAt)
 	if err != nil {
 		return it, err

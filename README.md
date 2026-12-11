@@ -195,9 +195,44 @@ go test ./... -count=1
 
 - `internal/dkim`：用独立实现重算并 **RSA 验签**（证明 b=/bh= 正确）、空正文规范化、通配域取 From 域、公钥 DNS 记录可解析。
 - `internal/vars`：三套语法、38 个变量全量、竖线选择随机性、随机值同渲染一致、未知变量保留、`$100` 不被误解析。
-- `internal/queue`：邮局模式端到端（本地 mock SMTP，校验 2 封成功 + 头掩码生效 + 导出）、550 分流为“不存在”、特快通道端到端（自定义头注入 + JA3 记录）。
+- `internal/deliver`：HTML 扰动连续 300 次断言仍是合法 UTF-8、不含 U+FFFD、不破坏 `script/style`、每次字节不同。
+- `internal/config`：模式枚举（含脏值）、并发、特快发件域三种豁免、回测缺项、头位图、代理串解析。
+- `internal/queue`：邮局模式端到端（本地 mock SMTP，校验 2 封成功 + 头掩码生效 + `{to_name}` 渲染 + 导出）、550 分流为“不存在”、特快通道端到端（自定义头注入 + JA3 记录）。
 - `internal/api`：未登录 401、33 项设置读写往返、邮局与收件人导入去重计数、建任务与导出、三条原文校验提示语、
   **全链路任务执行**（HTTP 建配置 → 启动 → 调度 → 投递到本地 mock 中继 → 状态终态 → 导出 → 审计）、**SSE 首帧 snapshot**。
+
+## 本地调试（无需真实邮局）
+
+仓库自带两个调试工具：
+
+| 工具 | 作用 |
+| --- | --- |
+| `cmd/devmocksmtp` | 本地 SMTP 中继：收信落盘为 `.eml`（便于检查头/正文）、`-reject 550` 模拟地址不存在、支持 STARTTLS |
+| `scripts/uidbg.mjs`、`scripts/uidbg-sse.mjs` | CDP 驱动 headless Chrome：逐页截图、采集控制台错误、真实点击「开始」验证 SSE 进度 |
+
+```bash
+# 终端 1：本地中继
+go run ./cmd/devmocksmtp -addr 127.0.0.1:2525 -out mails
+
+# 终端 2：Web 服务
+go run ./cmd/web -addr 127.0.0.1:8080 -data data
+```
+
+在「SMTP 管理」里导入一条本地邮局即可全链路自测：
+
+```
+127.0.0.1:2525|u@example.com|p|sender@example.com
+```
+
+加密方式选「无」。发完后 `mails/*.eml` 就是真实投递出去的报文。
+
+```bash
+# 可选：浏览器 UI 自动截图（需本机 Chrome + Node 22+）
+node scripts/uidbg.mjs http://127.0.0.1:8080 debug/shots
+```
+
+> PowerShell 调 API 发中文时要用 UTF-8 字节（`[Text.Encoding]::UTF8.GetBytes($json)`），
+> 否则中文会被编成 `?`。浏览器 fetch 无此问题。详见 `docs/DEBUG-REPORT.md`。
 
 ## 部署
 

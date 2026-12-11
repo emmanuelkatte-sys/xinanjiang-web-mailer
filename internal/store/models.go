@@ -160,17 +160,18 @@ type Task struct {
 
 // TaskItem 是任务内的单封记录。
 type TaskItem struct {
-	ID         int64  `json:"id"`
-	TaskID     int64  `json:"task_id"`
-	Seq        int    `json:"seq"`
-	Recipient  string `json:"recipient"`
-	State      string `json:"state"`
-	Attempts   int    `json:"attempts"`
-	LastCode   int    `json:"last_code"`
-	LastError  string `json:"last_error"`
-	AccountID  *int64 `json:"account_id"`
-	MessageID  string `json:"message_id"`
-	UpdatedAt  int64  `json:"updated_at"`
+	ID        int64  `json:"id"`
+	TaskID    int64  `json:"task_id"`
+	Seq       int    `json:"seq"`
+	Recipient string `json:"recipient"`
+	RcptName  string `json:"rcpt_name"`
+	State     string `json:"state"`
+	Attempts  int    `json:"attempts"`
+	LastCode  int    `json:"last_code"`
+	LastError string `json:"last_error"`
+	AccountID *int64 `json:"account_id"`
+	MessageID string `json:"message_id"`
+	UpdatedAt int64  `json:"updated_at"`
 }
 
 // SendLog 是一次投递明细。

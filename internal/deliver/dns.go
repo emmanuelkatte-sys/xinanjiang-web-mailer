@@ -62,7 +62,13 @@ func (r *Resolver) LookupMX(ctx context.Context, domain string) ([]MXHost, error
 			// 隐式 MX
 			return []MXHost{{Host: domain, Pref: 0}}, nil
 		}
-		return nil, fmt.Errorf("无法解析 MX：%w", err)
+		// 注明实际上游：Go resolver 的错误文本里带的服务器可能与自建 dial 目标不一致，
+		// 排查时容易误判，这里显式补上。
+		upstream := r.addr
+		if upstream == "" {
+			upstream = "系统 DNS"
+		}
+		return nil, fmt.Errorf("无法解析 MX（上游 %s）：%w", upstream, err)
 	}
 	if len(mxs) == 0 {
 		return []MXHost{{Host: domain, Pref: 0}}, nil

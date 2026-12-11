@@ -14,6 +14,11 @@
 
 * { box-sizing: border-box; }
 
+/* HTML 的 hidden 属性默认只有 UA 级 display:none，
+   作者样式里的 display:flex 会把它覆盖掉（登录页与主界面同时出现的 bug）。
+   这里显式提升优先级。 */
+[hidden] { display: none !important; }
+
 body {
   margin: 0;
   background: var(--bg);

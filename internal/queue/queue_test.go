@@ -1,10 +1,13 @@
 package queue_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"io"
 	"log/slog"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -57,18 +60,18 @@ func setupTask(t *testing.T, db *store.DB, settings config.Settings) (userID, ta
 	if err := db.SaveSettings(ctx, uid, settings); err != nil {
 		t.Fatalf("SaveSettings: %v", err)
 	}
-	// 收件人
+	// 收件人（第一封带姓名，用于校验 {to_name}）
 	listID, err := db.SaveList(ctx, store.List{UserID: uid, Name: "默认"})
 	if err != nil {
 		t.Fatalf("SaveList: %v", err)
 	}
-	if _, err := db.ImportRecipients(ctx, listID, "a@example.org\nb@example.org\n"); err != nil {
+	if _, err := db.ImportRecipients(ctx, listID, "a@example.org,张三\nb@example.org\n"); err != nil {
 		t.Fatalf("ImportRecipients: %v", err)
 	}
 	// 模板
 	tplID, err := db.SaveTemplate(ctx, store.Template{
 		UserID: uid, Name: "默认", Subject: "测试主题 {random_number}",
-		TextBody: "hello {to_email} {random}", Charset: "UTF-8", TransferEncoding: "base64",
+		TextBody: "hello {to_email} 姓名={to_name} {random}", Charset: "UTF-8", TransferEncoding: "base64",
 	})
 	if err != nil {
 		t.Fatalf("SaveTemplate: %v", err)
@@ -141,6 +144,14 @@ func TestPostOfficeEndToEnd(t *testing.T) {
 		if !containsHeader(body, "Subject: ") {
 			t.Fatalf("缺少 Subject 头\n%s", body)
 		}
+	}
+	// {to_name} 必须取到导入时的姓名
+	decoded := decodeBase64Parts(got[0] + got[1])
+	if !bytes.Contains([]byte(decoded), []byte("姓名=张三")) {
+		t.Fatalf("模板变量 {to_name} 未渲染，解码正文：\n%s", decoded)
+	}
+	if bytes.Contains([]byte(decoded), []byte("{to_name}")) {
+		t.Fatalf("正文残留未替换的变量：%s", decoded)
 	}
 	// 导出四类文件
 	if _, data, err := db.ExportFile(ctx, taskID, store.ExportOK); err != nil || len(data) == 0 {
@@ -283,6 +294,47 @@ func containsHeader(body, prefix string) bool {
 		}
 	}
 	return false
+}
+
+// decodeBase64Parts 把消息里所有 base64 传输块解码后拼接，便于断言正文内容。
+func decodeBase64Parts(msg string) string {
+	var out strings.Builder
+	inB64 := false
+	var buf strings.Builder
+	flush := func() {
+		if buf.Len() == 0 {
+			return
+		}
+		if dec, err := base64.StdEncoding.DecodeString(buf.String()); err == nil {
+			out.Write(dec)
+		}
+		buf.Reset()
+	}
+	for _, line := range splitLines(msg) {
+		trimmed := strings.TrimSpace(line)
+		switch {
+		case strings.HasPrefix(strings.ToLower(trimmed), "content-transfer-encoding: base64"):
+			flush()
+			inB64 = true
+			continue
+		case strings.HasPrefix(trimmed, "--"):
+			flush()
+			inB64 = false
+			continue
+		}
+		if !inB64 {
+			continue
+		}
+		if trimmed == "" {
+			continue
+		}
+		if strings.Contains(trimmed, ":") {
+			continue
+		}
+		buf.WriteString(trimmed)
+	}
+	flush()
+	return out.String()
 }
 
 func splitLines(s string) []string {

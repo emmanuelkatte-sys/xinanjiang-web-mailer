@@ -129,6 +129,14 @@ func (s Settings) Validate() error {
 	if s.Concurrency <= 0 {
 		return errors.New("请先填写并发线程数")
 	}
+	// 模式必须是两个合法枚举之一：否则投递通道无法确定（曾因脏值走到特快分支而空指针）。
+	switch s.Mode {
+	case ModePostOffice, ModeExpress:
+	case "":
+		return errors.New("发件模式为空，请在「设置」中选择 邮局 或 特快")
+	default:
+		return fmt.Errorf("发件模式取值非法：%q（应为 邮局 / 特快）", s.Mode)
+	}
 	if s.IntervalMS < 0 {
 		return errors.New("间隔毫秒不能为负数")
 	}

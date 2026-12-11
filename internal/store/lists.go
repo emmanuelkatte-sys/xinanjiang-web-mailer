@@ -195,23 +195,42 @@ func (d *DB) ListCount(ctx context.Context, listID int64) (int, error) {
 	return n, err
 }
 
-// PendingRecipientEmails 返回列表中“待发”的邮箱（建任务用）。
-func (d *DB) PendingRecipientEmails(ctx context.Context, listID int64) ([]string, error) {
+// RecipientEntry 是建任务时需要的收件人最小信息（邮箱 + 姓名）。
+type RecipientEntry struct {
+	Email string
+	Name  string
+}
+
+// PendingRecipients 返回列表中语法有效的收件人（建任务用），携带姓名。
+func (d *DB) PendingRecipients(ctx context.Context, listID int64) ([]RecipientEntry, error) {
 	rows, err := d.sql.QueryContext(ctx,
-		`SELECT email FROM recipients WHERE list_id = ? AND valid = 1 ORDER BY id`, listID)
+		`SELECT email, name FROM recipients WHERE list_id = ? AND valid = 1 ORDER BY id`, listID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []string
+	var out []RecipientEntry
 	for rows.Next() {
-		var e string
-		if err := rows.Scan(&e); err != nil {
+		var e RecipientEntry
+		if err := rows.Scan(&e.Email, &e.Name); err != nil {
 			return nil, err
 		}
 		out = append(out, e)
 	}
 	return out, rows.Err()
+}
+
+// PendingRecipientEmails 返回列表中“待发”的邮箱（兼容旧调用）。
+func (d *DB) PendingRecipientEmails(ctx context.Context, listID int64) ([]string, error) {
+	entries, err := d.PendingRecipients(ctx, listID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, e.Email)
+	}
+	return out, nil
 }
 
 var _ = sql.ErrNoRows

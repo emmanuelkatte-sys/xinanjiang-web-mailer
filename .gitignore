@@ -8,6 +8,7 @@ dist/
 # 运行时数据（数据库、主密钥、任务临时目录）
 data/
 smoke/
+debug/
 *.db
 *.db-wal
 *.db-shm

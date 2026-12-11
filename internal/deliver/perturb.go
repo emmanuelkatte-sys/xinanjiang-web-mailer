@@ -15,6 +15,9 @@ import (
 //  3. 在 </body> 前插入一条随机注释。
 //
 // 不做属性重排：属性顺序变化可能影响某些客户端渲染，收益低于风险。
+//
+// 实现按 rune 遍历而不是 byte：中文是多字节序列，按字节插入零宽字符会切裂
+// UTF-8 编码，产生 U+FFFD 乱码（调试期实测出现过“发�自”）。
 func PerturbHTML(html string) string {
 	if html == "" {
 		return html
@@ -26,25 +29,25 @@ func PerturbHTML(html string) string {
 	inScript := false
 	var tag strings.Builder
 
-	for i := 0; i < len(html); i++ {
-		c := html[i]
+	for _, r := range html {
 		if !inTag {
-			if c == '<' {
+			if r == '<' {
 				inTag = true
 				tag.Reset()
-				tag.WriteByte(c)
+				tag.WriteRune(r)
 				continue
 			}
-			// 文本节点：小概率插入零宽字符。
-			if randInt(40) == 0 {
+			// 文本节点：小概率插入零宽字符（插在 rune 边界，永不切裂字符）。
+			// script / style 内部必须原样保留，否则会改变脚本语义与样式值。
+			if !inScript && randInt(40) == 0 {
 				b.WriteString(zeroWidth())
 			}
-			b.WriteByte(c)
+			b.WriteRune(r)
 			continue
 		}
 
-		tag.WriteByte(c)
-		if c == '>' {
+		tag.WriteRune(r)
+		if r == '>' {
 			inTag = false
 			t := tag.String()
 			lt := strings.ToLower(t)
