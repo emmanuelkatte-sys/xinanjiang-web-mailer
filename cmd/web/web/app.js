@@ -187,13 +187,13 @@ function renderOverview(sum, tasks) {
     <div class="bar"><i style="width:${pct}%"></i></div>
     <div class="hint">总进度 ${pct}%（已处理 ${done}/${total}）</div>
     <div class="metrics" style="margin-top:14px">
-      ${metric('成功', c.ok || 0)}
-      ${metric('失败', c.fail || 0)}
-      ${metric('不存在', c.no_such || 0)}
-      ${metric('待发', c.pending || 0)}
-      ${metric('发送中', c.sending || 0)}
-      ${metric('累计尝试', c.attempts || 0)}
-      ${metric('回测成功', c.backtest_ok || 0)}
+      ${metric('成功', c.ok || 0, 'ok')}
+      ${metric('失败', c.fail || 0, 'fail')}
+      ${metric('不存在', c.no_such || 0, 'no_such')}
+      ${metric('待发', c.pending || 0, 'pending')}
+      ${metric('发送中', c.sending || 0, 'sending')}
+      ${metric('累计尝试', c.attempts || 0, 'attempts')}
+      ${metric('回测成功', c.backtest_ok || 0, 'backtest_ok')}
       ${metric('速率/分', '—', 'rate-min')}
       ${metric('速率/秒', '—', 'rate-sec')}
       ${metric('活跃线程', '—', 'threads')}

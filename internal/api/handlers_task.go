@@ -220,7 +220,7 @@ func (s *Server) handleTaskStart(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "任务不存在")
 		return
 	}
-	if err := s.Queue.Start(r.Context(), task.ID); err != nil {
+	if err := s.Queue.Start(task.ID); err != nil {
 		writeErr(w, http.StatusConflict, err.Error())
 		return
 	}
@@ -250,7 +250,7 @@ func (s *Server) handleTaskResume(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "任务不存在")
 		return
 	}
-	if err := s.Queue.Resume(r.Context(), id); err != nil {
+	if err := s.Queue.Resume(id); err != nil {
 		writeErr(w, http.StatusConflict, err.Error())
 		return
 	}
@@ -265,7 +265,7 @@ func (s *Server) handleTaskStop(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "任务不存在")
 		return
 	}
-	if err := s.Queue.Stop(r.Context(), id); err != nil {
+	if err := s.Queue.Stop(id); err != nil {
 		writeErr(w, http.StatusConflict, err.Error())
 		return
 	}
@@ -435,9 +435,11 @@ func (s *Server) handleCreateProbe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 异步执行，前端轮询 /api/probes/{id}
+	// 异步执行，前端轮询 /api/probes/{id}。
+	// 注意：探测生命周期独立于本次请求，必须用独立 context。
 	go func() {
-		ctx := r.Context()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		defer cancel()
 		var items []probe.Item
 		switch req.Kind {
 		case "caps":

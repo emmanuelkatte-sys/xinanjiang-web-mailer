@@ -10,11 +10,13 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/emmanuelkatte-sys/xinanjiang-web-mailer/internal/api"
 	"github.com/emmanuelkatte-sys/xinanjiang-web-mailer/internal/queue"
 	"github.com/emmanuelkatte-sys/xinanjiang-web-mailer/internal/secretbox"
 	"github.com/emmanuelkatte-sys/xinanjiang-web-mailer/internal/store"
+	"github.com/emmanuelkatte-sys/xinanjiang-web-mailer/internal/testutil"
 )
 
 type testEnv struct {
@@ -307,6 +309,53 @@ func TestValidationMessages(t *testing.T) {
 	}
 }
 
+// TestSSESnapshot 校验进度流首帧为 snapshot。
+func TestSSESnapshot(t *testing.T) {
+	env := newEnv(t)
+	var list struct {
+		ID int64 `json:"id"`
+	}
+	env.mustJSON(t, "POST", "/api/lists", map[string]any{"name": "sse"}, 200, &list)
+	env.mustJSON(t, "POST", "/api/lists/"+itoa(list.ID)+"/recipients", map[string]any{"text": "x@y.zz\n"}, 200, nil)
+	var tpl struct {
+		ID int64 `json:"id"`
+	}
+	env.mustJSON(t, "POST", "/api/templates", map[string]any{"name": "sse-t", "subject": "s", "text_body": "b"}, 200, &tpl)
+
+	// 特快模式建任务（不需要邮局）
+	env.mustJSON(t, "PUT", "/api/settings", map[string]any{
+		"concurrency": 1, "per_account_concurrency": 1, "interval_ms": 0, "retries": 0,
+		"connect_timeout_s": 5, "fail_threshold": 5, "sender_name": "", "sender_user": "postmaster",
+		"sender_email_fixed": true, "sender_email": "p@example.com",
+		"backtest_enabled": false, "backtest_every": 0, "backtest_email": "", "mode": "特快",
+		"fast_proxy_enabled": false, "fast_proxy": "", "fast_rotate_every": 50, "fast_dns": "8.8.8.8:53",
+		"fast_helo": true, "fast_helo_mode": "随机真域名", "fast_helo_value": "", "fast_helo_file": "",
+		"fast_helo_suffix": "", "fast_tls": "自动", "fast_dkim": false, "fast_dkim_wildcard": false,
+		"header_disable_mask": 0, "html_perturb": false, "utls_profile": "随机", "cert_per_conn": false,
+	}, 200, nil)
+	var task struct {
+		Task store.Task `json:"task"`
+	}
+	env.mustJSON(t, "POST", "/api/tasks", map[string]any{"name": "sse-task", "template_id": tpl.ID, "list_id": list.ID}, 200, &task)
+
+	res, err := env.client.Get(env.srv.URL + "/api/tasks/" + itoa(task.Task.ID) + "/events")
+	if err != nil {
+		t.Fatalf("连接事件流失败：%v", err)
+	}
+	defer res.Body.Close()
+	if ct := res.Header.Get("Content-Type"); !bytes.Contains([]byte(ct), []byte("text/event-stream")) {
+		t.Fatalf("Content-Type 应为 event-stream，实际 %q", ct)
+	}
+	buf := make([]byte, 512)
+	n, err := res.Body.Read(buf)
+	if err != nil && n == 0 {
+		t.Fatalf("读取事件流失败：%v", err)
+	}
+	if !bytes.Contains(buf[:n], []byte("event: snapshot")) {
+		t.Fatalf("首帧应为 snapshot，实际：%s", buf[:n])
+	}
+}
+
 func itoa(i int64) string {
 	return json.Number(jsonInt(i)).String()
 }
@@ -314,4 +363,110 @@ func itoa(i int64) string {
 func jsonInt(i int64) string {
 	b, _ := json.Marshal(i)
 	return string(b)
+}
+
+// TestTaskRunEndToEnd 走完整 Web 链路：HTTP 建配置 → 启动任务 → 投递到本地 mock 中继 → 导出。
+func TestTaskRunEndToEnd(t *testing.T) {
+	mock, err := testutil.StartMockSMTP()
+	if err != nil {
+		t.Fatalf("mock: %v", err)
+	}
+	defer mock.Close()
+
+	env := newEnv(t)
+
+	// 邮局指向本地 mock（明文，避免额外证书依赖）
+	env.mustJSON(t, "POST", "/api/smtp-accounts", map[string]any{
+		"name": "mock", "host": mock.Host(), "port": mock.Port(),
+		"encryption": "无", "username": "u@example.com", "password": "p",
+		"from_email": "sender@example.com", "enabled": true,
+	}, 200, nil)
+
+	// 设置：邮局模式、并发 2、无间隔、固定发件人
+	env.mustJSON(t, "PUT", "/api/settings", map[string]any{
+		"concurrency": 2, "per_account_concurrency": 2, "interval_ms": 0, "retries": 1,
+		"connect_timeout_s": 10, "fail_threshold": 5, "sender_name": "测试发件人",
+		"sender_user": "sender", "sender_email_fixed": true, "sender_email": "sender@example.com",
+		"backtest_enabled": false, "backtest_every": 0, "backtest_email": "", "mode": "邮局",
+		"fast_proxy_enabled": false, "fast_proxy": "", "fast_rotate_every": 50, "fast_dns": "8.8.8.8:53",
+		"fast_helo": true, "fast_helo_mode": "随机真域名", "fast_helo_value": "", "fast_helo_file": "",
+		"fast_helo_suffix": "", "fast_tls": "自动", "fast_dkim": false, "fast_dkim_wildcard": false,
+		"header_disable_mask": 0, "html_perturb": true, "utls_profile": "Chrome", "cert_per_conn": false,
+	}, 200, nil)
+
+	var list struct {
+		ID int64 `json:"id"`
+	}
+	env.mustJSON(t, "POST", "/api/lists", map[string]any{"name": "端到端"}, 200, &list)
+	env.mustJSON(t, "POST", "/api/lists/"+itoa(list.ID)+"/recipients",
+		map[string]any{"text": "a@example.org\nb@example.org\n"}, 200, nil)
+
+	var tpl struct {
+		ID int64 `json:"id"`
+	}
+	env.mustJSON(t, "POST", "/api/templates", map[string]any{
+		"name": "端到端模板", "subject": "主题 {random_number}", "text_body": "你好 {to_email}",
+		"html_body": "<html><body><p>{to_name}</p></body></html>",
+		"charset": "UTF-8", "transfer_encoding": "base64", "headers": []any{},
+	}, 200, &tpl)
+
+	var task struct {
+		Task store.Task `json:"task"`
+	}
+	env.mustJSON(t, "POST", "/api/tasks", map[string]any{
+		"name": "端到端任务", "template_id": tpl.ID, "list_id": list.ID,
+	}, 200, &task)
+
+	env.mustJSON(t, "POST", "/api/tasks/"+itoa(task.Task.ID)+"/start", nil, 200, nil)
+
+	// 等待终态
+	var sum struct {
+		Task     store.Task     `json:"task"`
+		Counters store.Counters `json:"counters"`
+		Recent   []store.SendLog `json:"recent"`
+	}
+	deadline := time.Now().Add(25 * time.Second)
+	for {
+		env.mustJSON(t, "GET", "/api/tasks/"+itoa(task.Task.ID), nil, 200, &sum)
+		if sum.Task.State == "已完成" || sum.Task.State == "失败" || sum.Task.State == "已停止" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("任务未在超时内结束，当前状态 %s", sum.Task.State)
+		}
+		time.Sleep(120 * time.Millisecond)
+	}
+	if sum.Task.State != "已完成" {
+		t.Fatalf("期望 已完成，实际 %s（%s）", sum.Task.State, sum.Task.LastError)
+	}
+	if sum.Counters.OK != 2 {
+		t.Fatalf("期望 2 封成功，实际 %+v", sum.Counters)
+	}
+	if got := mock.Received(); len(got) != 2 {
+		t.Fatalf("mock 期望收到 2 封，实际 %d", len(got))
+	}
+	if len(sum.Recent) == 0 {
+		t.Fatal("明细为空")
+	}
+
+	// 导出成功清单
+	res, data := env.do(t, "GET", "/api/tasks/"+itoa(task.Task.ID)+"/export/ok", nil)
+	if res.StatusCode != 200 || !bytes.Contains(data, []byte("a@example.org")) {
+		t.Fatalf("导出成功清单异常：%d %s", res.StatusCode, data)
+	}
+	// 审计里应有 task.start
+	var audit struct {
+		Logs []store.AuditLog `json:"logs"`
+	}
+	env.mustJSON(t, "GET", "/api/audit", nil, 200, &audit)
+	found := false
+	for _, l := range audit.Logs {
+		if l.Action == "task.start" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("审计缺少 task.start")
+	}
 }

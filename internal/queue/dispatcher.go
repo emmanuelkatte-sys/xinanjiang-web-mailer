@@ -49,7 +49,10 @@ type runState struct {
 }
 
 // Start 启动任务。任务必须处于 空闲 / 已暂停 / 已停止。
-func (d *Dispatcher) Start(parent context.Context, taskID int64) error {
+//
+// 注意：任务生命周期独立于触发它的 HTTP 请求，因此这里使用独立的根 context，
+// 只由 Stop / Shutdown 取消。
+func (d *Dispatcher) Start(taskID int64) error {
 	d.mu.Lock()
 	if st, ok := d.runs[taskID]; ok && st != nil {
 		if !st.stopped.Load() {
@@ -57,7 +60,7 @@ func (d *Dispatcher) Start(parent context.Context, taskID int64) error {
 			return errors.New("任务已在运行")
 		}
 	}
-	ctx, cancel := context.WithCancel(parent)
+	ctx, cancel := context.WithCancel(context.Background())
 	st := &runState{taskID: taskID, cancel: cancel, meter: NewRateMeter(), started: time.Now(), done: make(chan struct{})}
 	d.runs[taskID] = st
 	d.mu.Unlock()
@@ -87,23 +90,23 @@ func (d *Dispatcher) Pause(taskID int64) error {
 }
 
 // Resume 继续。
-func (d *Dispatcher) Resume(ctx context.Context, taskID int64) error {
+func (d *Dispatcher) Resume(taskID int64) error {
 	if st := d.state(taskID); st != nil {
 		st.paused.Store(false)
-		return d.db.SetTaskState(ctx, taskID, config.TaskRunning)
+		return d.db.SetTaskState(context.Background(), taskID, config.TaskRunning)
 	}
 	// 无运行实例：按“继续”语义重新拉起。
-	return d.Start(ctx, taskID)
+	return d.Start(taskID)
 }
 
 // Stop 停止。
-func (d *Dispatcher) Stop(ctx context.Context, taskID int64) error {
+func (d *Dispatcher) Stop(taskID int64) error {
 	st := d.state(taskID)
 	if st != nil {
 		st.stopped.Store(true)
 		st.cancel()
 	}
-	return d.db.SetTaskState(ctx, taskID, config.TaskStopped)
+	return d.db.SetTaskState(context.Background(), taskID, config.TaskStopped)
 }
 
 // Running 判断是否在跑。
@@ -584,21 +587,9 @@ func (r *runner) process(ctx context.Context, item store.TaskItem) bool {
 				retryable = code >= 400 && code < 500
 				noSuch = code == 550 || code == 551 || code == 553
 			}
-			if i := strings.Index(res.Reply, "MX="); i >= 0 {
-				mxHost = strings.Fields(strings.TrimPrefix(res.Reply[i:], "MX="))[0]
-			}
-			if i := strings.Index(res.Reply, "JA3="); i >= 0 {
-				f := strings.Fields(res.Reply[i+4:])
-				if len(f) > 0 {
-					ja3 = strings.Trim(f[0], ",")
-				}
-			}
-			if i := strings.Index(res.Reply, "TLS="); i >= 0 {
-				f := strings.Fields(res.Reply[i+4:])
-				if len(f) > 0 {
-					tlsProfile = strings.Trim(f[0], ",")
-				}
-			}
+			mxHost = firstFieldAfter(res.Reply, "MX=")
+			ja3 = firstFieldAfter(res.Reply, "JA3=")
+			tlsProfile = firstFieldAfter(res.Reply, "TLS=")
 		}
 	}
 
@@ -816,6 +807,19 @@ func extractMessageID(raw []byte) string {
 		}
 	}
 	return ""
+}
+
+// firstFieldAfter 在响应文本里找 `key` 之后的第一个空白分隔字段。
+func firstFieldAfter(reply, key string) string {
+	i := strings.Index(reply, key)
+	if i < 0 {
+		return ""
+	}
+	fields := strings.Fields(reply[i+len(key):])
+	if len(fields) == 0 {
+		return ""
+	}
+	return strings.Trim(fields[0], ",;")
 }
 
 func itoa(i int) string { return fmt.Sprintf("%d", i) }

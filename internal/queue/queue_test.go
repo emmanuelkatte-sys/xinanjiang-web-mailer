@@ -115,7 +115,7 @@ func TestPostOfficeEndToEnd(t *testing.T) {
 
 	disp := queue.New(db, queue.NewHub())
 	t.Cleanup(disp.Shutdown)
-	if err := disp.Start(ctx, taskID); err != nil {
+	if err := disp.Start(taskID); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	task := waitDone(t, db, disp, taskID, 20*time.Second)
@@ -182,7 +182,7 @@ func TestNoSuchUserClassification(t *testing.T) {
 
 	disp := queue.New(db, queue.NewHub())
 	t.Cleanup(disp.Shutdown)
-	if err := disp.Start(ctx, taskID); err != nil {
+	if err := disp.Start(taskID); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	waitDone(t, db, disp, taskID, 20*time.Second)
@@ -234,7 +234,7 @@ func TestExpressChannelEndToEnd(t *testing.T) {
 	disp := queue.New(db, queue.NewHub())
 	disp.TestRelayAddr = mock.Addr()
 	t.Cleanup(disp.Shutdown)
-	if err := disp.Start(ctx, taskID); err != nil {
+	if err := disp.Start(taskID); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	task := waitDone(t, db, disp, taskID, 30*time.Second)
