@@ -26,3 +26,19 @@ _rea_work/
 *.swp
 .DS_Store
 Thumbs.db
+grep -q '^logs/$' .gitignore || printf '\n# 运行时日志与投递产物\nlogs/\nmails/\n.tmp/\n' >> .gitignore
+git rm -r --cached logs -q 2>/dev/null
+git add -A 2>/dev/null
+git -c user.name="emmanuelkatte-sys" -c user.email="emmanuelkatte-sys@users.noreply.github.com" commit -q -m "chore: 忽略运行时日志与投递产物（logs/ mails/ .tmp/）"
+git log --oneline -1
+git status --short | head -5
+git push 2>&1 | tail -2
+echo "=== 服务状态 ==="
+curl -s --max-time 5 http://127.0.0.1:18080/api/health; echo
+powershell.exe -NoProfile -Command "Get-Process xjweb,devmocksmtp -ErrorAction SilentlyContinue | Select-Object Id,ProcessName | Format-Table -AutoSize | Out-String"
+
+# 运行时日志与投递产物
+logs/
+mails/
+.tmp/
+debug/shots*/
