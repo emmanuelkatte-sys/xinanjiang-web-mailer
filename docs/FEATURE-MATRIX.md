@@ -481,3 +481,77 @@ TLS1.3 目标以连接池复用（第九节）为主要省握手手段。
 > 未做「换 profile 重试」的量子降级：Go/uTLS 的 ClientHello 默认携带多个 key_share，
 > 服务端不支持混合组时会自行选经典组，实测未出现需要人工降级的失败。
 > 若后续出现 `handshake failure`，再按 `probe` 记录的结果切换 profile 重试。
+
+---
+
+## 十一、特快（MX 直投）能力修复（REA 工作台复核）
+
+用 REA 对 `新安江发件器.dll`（托管）与 `japroxy.exe`（原生）重新复核特快链路，
+发现两个此前遗漏的**能力性差异**，都已修复。
+
+### 根因 1：MX 解析内置表缺失
+
+`尼哥发件.Services.MX解析.查MX(string)` 的 IL：
+
+```
+域 = (域 ?? "").Trim().TrimEnd('.').ToLowerInvariant()
+if (域为空) return 默认
+if (_内置.TryGetValue(域, out v))       return v;   // ← 146 条域名 → MX
+foreach (rule in _后缀规则) if (域.EndsWith(rule.后缀)) return rule.值;  // ← 4 条
+if (_缓存.TryGetValue(域, out c))       return c.值;
+result = _client.Query(域, MX, 15s).Answers.MxRecords()
+            .OrderBy(Preference).Select(Exchange.TrimEnd('.')).Where(非空).ToArray()
+if (result.Length == 0) result = new[]{ 域 };       // 隐式 MX
+_缓存[域] = (result, result为空 ? 失败有效期 : 成功有效期)
+return result;
+```
+
+`MX解析..cctor`（1606 行 IL）里构建了：
+
+- `_内置`：**146 条** 域名 → MX 主机（docomo / ezweb / au / softbank / uqmobile /
+  gmail / qq / 163 / outlook / yahoo / icloud / nifty / biglobe …）
+- `_后缀规则`：`.ocn.ne.jp` `.biglobe.ne.jp` `.eonet.ne.jp` `.plala.or.jp`
+- 缓存 TTL：**成功 30s / 失败 5s**
+
+我们此前只做 DNS 查询。日本手机邮箱（docomo/ezweb/softbank）与国内邮局（qq/163）
+正是群发的主要目标，缺表意味着这些域要么解析失败、要么拿到被污染的记录。
+
+修复：`internal/deliver/mxtable_gen.go`（从 IL 生成，勿手改）+ `dns.go` 接入
+「内置表 → 后缀规则 → 缓存 → DNS → 隐式 MX → 写缓存」的完整顺序。
+
+### 根因 2：HELO 每封随机导致连接池永远命不中
+
+`尼哥发件.Core.任务管理器.取线程HELO()` 的 IL：
+
+```
+轮换 = Math.Max(1, 设置.特快轮换间隔)          // 默认 50
+if (批次变了) { _线程HELO = null; _计数 = 0; }
+if (_线程HELO == null || _计数 % 轮换 == 0)
+    _线程HELO = HELO生成.生成(设置, "");
+_计数++;
+return _线程HELO;                              // ← 每 50 封才换一次
+```
+
+而 `特快连接池.新建` 里 `_剩余[client] = _间隔`，`借出` 的 key 是 `(MX主机, HELO)`。
+
+**两者同周期**：HELO 每 50 封换一次、连接配额也是 50 封，所以同一 HELO 周期内
+连接池必定命中，周期切换时自然重建连接。
+
+我们此前每封生成新 HELO，key 每封都变，连接池等于白做。
+
+修复：`engine.Frontend.nextHELO()` 实现同款周期逻辑（`PoolQuota` 即周期），
+`deliverMessage` 改用它。新增 `TestHELOCycle` / `TestHELOCycleStableWithinPeriod`。
+
+### 隧道契约（已确认，用于对照）
+
+`特快代理.连隧道` 的 IL 显示它向 japroxy 本地端口写一行 Tab 分隔文本：
+
+```
+MX主机 \t 端口 \t HELO/发件域 \t 代理串 \t 超时秒 \n
+```
+
+写完后**直接返回 Stream**（不读响应）。`特快连接池.新建` 用
+`client.Connect(stream, host, 25, SecureSocketOptions.None)` —— MailKit 侧是**明文**，
+TLS（含 uTLS 指纹）全部由 japroxy 在隧道内完成。
+我们的实现是「自研 SMTP 前端 + deliver 作为客户端直连 MX 并做 uTLS」，
+最终对 MX 的可见行为一致。

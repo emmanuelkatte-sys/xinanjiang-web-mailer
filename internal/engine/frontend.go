@@ -33,6 +33,43 @@ type Frontend struct {
 	mu     sync.Mutex
 	seq    atomic.Int64
 	pool   *deliver.FastPool // 直投连接池（特快模式）
+
+	// HELO 周期（对齐原版 任务管理器.取线程HELO）：
+	// 每「特快轮换间隔」封才换一次 HELO，与连接配额同周期，
+	// 连接池 key=(MX主机, HELO) 才能在周期内稳定复用。
+	heloMu    sync.Mutex
+	heloVal   string
+	heloCount int64
+}
+
+// nextHELO 返回本封使用的 HELO。
+//
+// 对齐原版：计数从 0 开始，count % 轮换 == 0 时重新生成，
+// 因此第 1..N 封用同一 HELO，第 N+1 封起换新的（N = 特快轮换间隔）。
+func (f *Frontend) nextHELO() string {
+	period := f.cfg.PoolQuota
+	if period <= 0 {
+		period = 1
+	}
+	f.heloMu.Lock()
+	defer f.heloMu.Unlock()
+	if f.heloVal == "" || f.heloCount%int64(period) == 0 {
+		if v, err := f.helo.Next(); err == nil && v != "" {
+			f.heloVal = v
+		}
+	}
+	f.heloCount++
+	if f.heloVal == "" {
+		return "localhost"
+	}
+	return f.heloVal
+}
+
+// HELOStats 返回当前 HELO 与已用封数，便于观测周期是否按预期轮换。
+func (f *Frontend) HELOStats() (string, int64) {
+	f.heloMu.Lock()
+	defer f.heloMu.Unlock()
+	return f.heloVal, f.heloCount
 }
 
 // NewFrontend 构造前端。
@@ -320,10 +357,9 @@ func (f *Frontend) deliverMessage(from string, rcpts []string, msg []byte) (int,
 		}
 	}
 
-	heloName, err := f.helo.Next()
-	if err != nil {
-		return 451, "4.3.0 HELO 生成失败: " + err.Error()
-	}
+	// HELO 按「特快轮换间隔」周期轮换（原版 取线程HELO），
+	// 保证直投连接池的 (MX主机, HELO) 键在周期内稳定。
+	heloName := f.nextHELO()
 
 	proxy := f.pickProxy()
 
