@@ -32,19 +32,19 @@ type RelayProbe struct {
 
 // RelayProbeResult 是自检汇总。
 type RelayProbeResult struct {
-	OK         bool        `json:"ok"`
-	Steps      []RelayStep `json:"steps"`
-	Banner     string      `json:"banner"`
-	Caps       []string    `json:"caps"`
-	TLSVersion string      `json:"tls_version"`
-	Cipher     string      `json:"cipher"`
-	JA3        string      `json:"ja3"`
-	Profile    string      `json:"profile"`
-	CertSubject string     `json:"cert_subject"`
-	CertIssuer  string     `json:"cert_issuer"`
-	CertNotAfter string    `json:"cert_not_after"`
-	Error      string      `json:"error"`
-	ElapsedMS  int64       `json:"elapsed_ms"`
+	OK           bool        `json:"ok"`
+	Steps        []RelayStep `json:"steps"`
+	Banner       string      `json:"banner"`
+	Caps         []string    `json:"caps"`
+	TLSVersion   string      `json:"tls_version"`
+	Cipher       string      `json:"cipher"`
+	JA3          string      `json:"ja3"`
+	Profile      string      `json:"profile"`
+	CertSubject  string      `json:"cert_subject"`
+	CertIssuer   string      `json:"cert_issuer"`
+	CertNotAfter string      `json:"cert_not_after"`
+	Error        string      `json:"error"`
+	ElapsedMS    int64       `json:"elapsed_ms"`
 }
 
 // ProbeRelay 执行连接 → 问候 → EHLO → STARTTLS/SSL →（可选）AUTH → QUIT。

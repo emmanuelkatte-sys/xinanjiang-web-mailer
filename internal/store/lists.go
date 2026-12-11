@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"net/mail"
 	"strings"
@@ -83,8 +84,8 @@ func (d *DB) ImportRecipients(ctx context.Context, listID int64, text string) (I
 	defer func() { _ = tx.Rollback() }()
 
 	stmt, err := tx.PrepareContext(ctx,
-		`INSERT OR IGNORE INTO recipients(list_id, email, norm_email, name, valid, status, created_at)
-		 VALUES(?,?,?,?,?,?,?)`)
+		`INSERT OR IGNORE INTO recipients(list_id, email, norm_email, name, valid, status, created_at, vars_json)
+		 VALUES(?,?,?,?,?,?,?,?)`)
 	if err != nil {
 		return res, err
 	}
@@ -96,7 +97,7 @@ func (d *DB) ImportRecipients(ctx context.Context, listID int64, text string) (I
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		addr, name := parseRecipient(line)
+		addr, name, vars := parseRecipient(line)
 		if addr == "" {
 			continue
 		}
@@ -106,7 +107,7 @@ func (d *DB) ImportRecipients(ctx context.Context, listID int64, text string) (I
 			res.Invalid++
 		}
 		norm := config.NormalizeEmail(addr)
-		r, ierr := stmt.ExecContext(ctx, listID, addr, norm, name, valid, config.StatePending, now)
+		r, ierr := stmt.ExecContext(ctx, listID, addr, norm, name, valid, config.StatePending, now, encodeVars(vars))
 		if ierr != nil {
 			return res, ierr
 		}
@@ -131,25 +132,85 @@ func (d *DB) ImportRecipients(ctx context.Context, listID int64, text string) (I
 	return res, nil
 }
 
-func parseRecipient(line string) (addr, name string) {
-	// 姓名 <a@b>
+// parseRecipient 解析一行收件人。
+//
+// 支持：
+//
+//	a@b.com
+//	a@b.com,姓名
+//	a@b.com,姓名,key=value;key2=value2      ← 收件人级自定义变量（原版 收件人.变量）
+//	姓名 <a@b.com>
+func parseRecipient(line string) (addr, name string, vars map[string]string) {
 	if i := strings.Index(line, "<"); i >= 0 {
 		if j := strings.LastIndex(line, ">"); j > i {
 			addr = strings.TrimSpace(line[i+1 : j])
 			name = strings.Trim(strings.TrimSpace(line[:i]), `"`)
-			return addr, name
+			return addr, name, nil
 		}
 	}
-	// a@b,姓名
-	if strings.Contains(line, ",") {
-		f := strings.SplitN(line, ",", 2)
-		return strings.TrimSpace(f[0]), strings.TrimSpace(f[1])
+	sep := ","
+	if !strings.Contains(line, ",") && strings.Contains(line, "|") {
+		sep = "|"
 	}
-	if strings.Contains(line, "|") {
-		f := strings.SplitN(line, "|", 2)
-		return strings.TrimSpace(f[0]), strings.TrimSpace(f[1])
+	if strings.Contains(line, sep) {
+		f := strings.SplitN(line, sep, 3)
+		addr = strings.TrimSpace(f[0])
+		if len(f) > 1 {
+			name = strings.TrimSpace(f[1])
+		}
+		if len(f) > 2 {
+			vars = parseVarPairs(f[2])
+		}
+		return addr, name, vars
 	}
-	return strings.TrimSpace(line), ""
+	return strings.TrimSpace(line), "", nil
+}
+
+// parseVarPairs 解析 k=v;k2=v2 形式的变量对。
+func parseVarPairs(s string) map[string]string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return nil
+	}
+	out := map[string]string{}
+	for _, part := range strings.FieldsFunc(s, func(r rune) bool { return r == ';' || r == '&' }) {
+		kv := strings.SplitN(strings.TrimSpace(part), "=", 2)
+		if len(kv) != 2 {
+			continue
+		}
+		k := strings.TrimSpace(kv[0])
+		if k == "" {
+			continue
+		}
+		out[k] = strings.TrimSpace(kv[1])
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func encodeVars(v map[string]string) string {
+	if len(v) == 0 {
+		return "{}"
+	}
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return "{}"
+	}
+	return string(raw)
+}
+
+func decodeVars(s string) map[string]string {
+	s = strings.TrimSpace(s)
+	if s == "" || s == "{}" || s == "null" {
+		return nil
+	}
+	out := map[string]string{}
+	if err := json.Unmarshal([]byte(s), &out); err != nil {
+		return nil
+	}
+	return out
 }
 
 // ListRecipients 分页读取收件人。
@@ -195,16 +256,17 @@ func (d *DB) ListCount(ctx context.Context, listID int64) (int, error) {
 	return n, err
 }
 
-// RecipientEntry 是建任务时需要的收件人最小信息（邮箱 + 姓名）。
+// RecipientEntry 是建任务时需要的收件人最小信息（邮箱 + 姓名 + 自定义变量）。
 type RecipientEntry struct {
 	Email string
 	Name  string
+	Vars  map[string]string
 }
 
 // PendingRecipients 返回列表中语法有效的收件人（建任务用），携带姓名。
 func (d *DB) PendingRecipients(ctx context.Context, listID int64) ([]RecipientEntry, error) {
 	rows, err := d.sql.QueryContext(ctx,
-		`SELECT email, name FROM recipients WHERE list_id = ? AND valid = 1 ORDER BY id`, listID)
+		`SELECT email, name, vars_json FROM recipients WHERE list_id = ? AND valid = 1 ORDER BY id`, listID)
 	if err != nil {
 		return nil, err
 	}
@@ -212,9 +274,11 @@ func (d *DB) PendingRecipients(ctx context.Context, listID int64) ([]RecipientEn
 	out := make([]RecipientEntry, 0)
 	for rows.Next() {
 		var e RecipientEntry
-		if err := rows.Scan(&e.Email, &e.Name); err != nil {
+		var varsJSON string
+		if err := rows.Scan(&e.Email, &e.Name, &varsJSON); err != nil {
 			return nil, err
 		}
+		e.Vars = decodeVars(varsJSON)
 		out = append(out, e)
 	}
 	return out, rows.Err()

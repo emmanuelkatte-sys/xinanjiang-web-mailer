@@ -117,8 +117,8 @@ func (s *Server) handleSaveAccount(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleImportAccounts(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
 	var req struct {
-		Text        string `json:"text"`
-		Encryption  string `json:"encryption"`
+		Text       string `json:"text"`
+		Encryption string `json:"encryption"`
 	}
 	if err := readJSON(r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "请求格式错误")
@@ -161,8 +161,8 @@ func (s *Server) handleToggleAccounts(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleDeleteAccounts(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
 	var req struct {
-		IDs    []int64 `json:"ids"`
-		Confirm bool   `json:"confirm"`
+		IDs     []int64 `json:"ids"`
+		Confirm bool    `json:"confirm"`
 	}
 	if err := readJSON(r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "请求格式错误")
@@ -524,12 +524,13 @@ func (s *Server) handleGetTemplate(w http.ResponseWriter, r *http.Request) {
 }
 
 type templateRequest struct {
-	Name             string            `json:"name"`
-	Subject          string            `json:"subject"`
-	TextBody         string            `json:"text_body"`
-	HTMLBody         string            `json:"html_body"`
-	Charset          string            `json:"charset"`
-	TransferEncoding string            `json:"transfer_encoding"`
+	Name             string              `json:"name"`
+	Subject          string              `json:"subject"`
+	TextBody         string              `json:"text_body"`
+	HTMLBody         string              `json:"html_body"`
+	HTMLAsBody       bool                `json:"html_as_body"` // 原版「正文 + HTML正文(bool)」
+	Charset          string              `json:"charset"`
+	TransferEncoding string              `json:"transfer_encoding"`
 	Headers          []map[string]string `json:"headers"`
 }
 
@@ -547,7 +548,7 @@ func (s *Server) handleSaveTemplate(w http.ResponseWriter, r *http.Request) {
 	}
 	newID, err := s.DB.SaveTemplate(r.Context(), store.Template{
 		ID: id, UserID: u.ID, Name: req.Name, Subject: req.Subject,
-		TextBody: req.TextBody, HTMLBody: req.HTMLBody,
+		TextBody: req.TextBody, HTMLBody: req.HTMLBody, HTMLAsBody: req.HTMLAsBody,
 		Charset: req.Charset, TransferEncoding: req.TransferEncoding, HeadersJSON: string(hs),
 	})
 	if err != nil {

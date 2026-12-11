@@ -1,0 +1,72 @@
+// Code generated from anti-decompile evidence (#US string table). DO NOT EDIT MANUALLY.
+// 原版「随机真域名」池：从样本 #US 提取的真实站点域名（已剔除 MX 主机与裸 TLD）。
+// 数量：239
+package helo
+
+// evidenceDomains 与样本保持一致，用于 HELO 随机真域名模式。
+var evidenceDomains = []string{
+	"126.com", "163.com", "ac.auone-net.jp", "aikis.or.jp", "aitai.ne.jp", "alpha-net.ne.jp",
+	"alto.ne.jp", "amazon.co.jp", "ameblo.jp", "amx.enjoy.ne.jp", "aol.com", "asahi-net.or.jp",
+	"asahi.com", "aspmx.ctb.ne.jp", "atom3.tcp-net.ad.jp", "au.com", "auone-net.jp", "avis.ne.jp",
+	"bbiq.jp", "bgmgate1.biglobe.ne.jp", "bgmgate2.biglobe.ne.jp", "bgmgate9.biglobe.ne.jp", "big.or.jp", "biglobe.ne.jp",
+	"c-ml.cyberhome.ne.jp", "canvas.ne.jp", "catv02.starcat.ne.jp", "catv296.ne.jp", "ccnw.ne.jp", "ceres.ne.jp",
+	"chukai.ne.jp", "cmx.gmo.jp", "cnc.ne.jp", "cnci.jp", "cnet.ne.jp", "cnh.ne.jp",
+	"co.jp", "commufa.jp", "cookpad.com", "coralnet.or.jp", "ctb.ne.jp", "cty-net.ne.jp",
+	"cyberagent.co.jp", "cyberhome.ne.jp", "dcn.ne.jp", "din.or.jp", "dion.ne.jp", "disney.ne.jp",
+	"dmm.com", "docomo.ne.jp", "dti.ne.jp", "emnet.ne.jp", "enjoy.ne.jp", "eonet.ne.jp",
+	"ex.canvas.ne.jp", "exblog.jp", "excite.co.jp", "exmta.mopera.net", "ezweb.ne.jp", "fa1217.secure.jp",
+	"fc2.com", "fmail.tees.ne.jp", "future.ne.jp", "gctv.ne.jp", "gmail-smtp-in.l.google.com", "gmail.com",
+	"gmobb.jp", "gmx.com", "gnavi.co.jp", "gol.com", "goo.ne.jp", "googlemail.com",
+	"gtx703.robotechs.net", "harenet.ne.jp", "hatena.ne.jp", "hi-ho.ne.jp", "hmx.cnci.jp", "hotmail.co.jp",
+	"hotmail.com", "i.softbank.jp", "ic-net.or.jp", "icloud.com", "ictv.ne.jp", "icv.ne.jp",
+	"iij4u.or.jp", "infoweb.ne.jp", "interlink.or.jp", "interq.or.jp", "itscom.jp", "itscom.net",
+	"iwafune.ne.jp", "janis.or.jp", "jcom.home.ne.jp", "jcom.zaq.ne.jp", "jp-c.ne.jp", "jp-d.ne.jp",
+	"jp-h.ne.jp", "jp-k.ne.jp", "jp-n.ne.jp", "jp-r.ne.jp", "jp-s.ne.jp", "jp-t.ne.jp",
+	"jugem.jp", "kakaku.com", "kamome.or.jp", "katch.ne.jp", "kcn.jp", "kcn.ne.jp",
+	"kcv.ne.jp", "kddi.com", "live.com", "live.jp", "livedoor.com", "ma.stnet.ad.jp",
+	"mac.com", "mahoroba.ne.jp", "mail1.wakwak.com", "mail1.ymobile.softbank.ne.jp", "mail2.poporo.ne.jp", "mailex.tiki.ne.jp",
+	"mailgw.kcn.ne.jp", "mailgw3.oneoffice.jp", "mailmlb.emnet.ne.jp", "mailx10.mesh.ad.jp", "marimo.or.jp", "mbd2.plala.or.jp",
+	"mbox.ne.jp", "me.com", "mediacat.ne.jp", "mercari.com", "mesh.ne.jp", "mfl2.mint.or.jp",
+	"mfnet.ne.jp", "mfsmax.docomo.ne.jp", "mgf.cybermail.jp", "mics.ne.jp", "mineo.jp", "mint.or.jp",
+	"misaki.alto.ne.jp", "mixi.jp", "mmx.plala.or.jp", "mnet.ne.jp", "mopera.net", "ms-ext91.so-net.ne.jp",
+	"msn.com", "msv.softbank.jp", "msv.softbank.ne.jp", "mta5.am0.yahoodns.net", "mta6.am0.yahoodns.net", "mta7.am0.yahoodns.net",
+	"mw2prrw31p.bizmw.com", "nag.avis.ne.jp", "ncn.ne.jp", "ncv.ne.jp", "ne.jp", "nifty.com",
+	"nikkei.com", "nintendo.co.jp", "note.com", "ns0.mahoroba.ne.jp", "nsknet.or.jp", "ntt.com",
+	"nuro.jp", "ocn-fc-r-01.ocn.ad.jp", "ocn.ne.jp", "odn.ne.jp", "omgi.iij.ad.jp", "opmail.commufa.jp",
+	"or.jp", "outlook.com", "outlook.jp", "p1.coralnet.or.jp", "pdx.ne.jp", "pixiv.net",
+	"plala.or.jp", "po.cnet.ne.jp", "po.dcn.ne.jp", "po.harenet.ne.jp", "point.ne.jp", "poporo.ne.jp",
+	"protonmail.com", "qq.com", "rabbit-red-133a94b04efb237c.znlc.jp", "rakuten.co.jp", "rakuten.jp", "s-field14.sunfield.ne.jp",
+	"s-field15.sunfield.ne.jp", "s-field16.sunfield.ne.jp", "s-field17.sunfield.ne.jp", "sannet.ne.jp", "sbkk.in.tmems-jp.trendmicro.com", "seesaa.net",
+	"smmx.nifty.com", "smtp99.itscom.net", "so-net.ne.jp", "softbank.jp", "softbank.ne.jp", "sony.co.jp",
+	"spacelan.ne.jp", "starcat.ne.jp", "stnet.ne.jp", "sun-inet.or.jp", "sunfield.ne.jp", "sv.mfnet.ne.jp",
+	"tabelog.com", "tcp-ip.or.jp", "tees.ne.jp", "thn.ne.jp", "tiki.ne.jp", "tnc.ne.jp",
+	"tokai.or.jp", "topia.ne.jp", "topiatoppy.sakura.ne.jp", "toyota.co.jp", "tp1.jp", "ttcn.ne.jp",
+	"ttv.ne.jp", "tvt.ne.jp", "uqmobile.jp", "v6mmx.plala.or.jp", "v6mx.plala.or.jp", "vc-net.ne.jp",
+	"vps12.coralnet.or.jp", "wakwak.com", "willcom.com", "wind.ne.jp", "wm.pdx.ne.jp", "www.nw.wakwak.com",
+	"yahoo.co.jp", "yahoo.com", "ybb.ne.jp", "yin.or.jp", "ymail.ne.jp", "ymobile.ne.jp",
+	"ymx1.softbank.ne.jp", "yomiuri.co.jp", "zaq.ne.jp", "zozo.jp", "ztv.ne.jp",
+}
+
+// evidenceMXHosts 是样本里内嵌的 MX 主机清单（原版用于特快直投的已知主机速查）。
+// 数量：111
+var evidenceMXHosts = []string{
+	"126mx00.mxmail.netease.com", "126mx01.mxmail.netease.com", "126mx02.mxmail.netease.com", "163mx00.mxmail.netease.com", "163mx01.mxmail.netease.com", "163mx02.mxmail.netease.com",
+	"aaa0.mx.cloud-mail.jp", "alt1.gmail-smtp-in.l.google.com", "alt2.gmail-smtp-in.l.google.com", "alt3.gmail-smtp-in.l.google.com", "alt4.gmail-smtp-in.l.google.com", "antispam.ztv.ne.jp",
+	"antivirus5.cynet.co.jp", "apc.olc.protection.outlook.com", "apex1.aitai.ne.jp", "apex2.aitai.ne.jp", "asahinet-mx-v4.xspmail.jp", "asahinet-mx-v6.xspmail.jp",
+	"ckk5.mx.cloud-mail.jp", "ckk5.mx2.cloud-mail.jp", "cnci-mx-v4.xspmail.jp", "cng0.mx.cloud-mail.jp", "cng0.mx2.cloud-mail.jp", "cns0.mx.cloud-mail.jp",
+	"cns1.mx.cloud-mail.jp", "cty-mx-v4.xspmail.jp", "cty-mx-v6.xspmail.jp", "hbj0.mx.cloud-mail.jp", "hbj0.mx2.cloud-mail.jp", "hotmail-com.olc.protection.outlook.com",
+	"itscom-jp.mail.protection.outlook.com", "kopt-mx.xspmail.jp", "live-com.olc.protection.outlook.com", "mail-a.coralnet.or.jp", "mail.com", "mail.kamome.or.jp",
+	"mail.ncn.ne.jp", "mail.wind.ne.jp", "mgw1.mx.zaq.ne.jp", "mgw2.mx.zaq.ne.jp", "msn-com.olc.protection.outlook.com", "mx-aol.mail.gm0.yahoodns.net",
+	"mx.aikis.or.jp", "mx.basmail.jp", "mx.catv296.ne.jp", "mx.din.or.jp", "mx.disney.ne.jp", "mx.dti.ad.jp",
+	"mx.gmo.jp", "mx.interlink.or.jp", "mx.kcv.ne.jp", "mx.mail.gol.com", "mx.members.interq.or.jp", "mx.mics.ne.jp",
+	"mx.mnet.ne.jp", "mx.mose-mail.jp", "mx.ncv.ne.jp", "mx.plala.or.jp", "mx.sweep-on.net", "mx.tvt.ne.jp",
+	"mx.vc-net.ne.jp", "mx.vip.virt.tmta.zaq.ad.jp", "mx.yin.or.jp", "mx00.gmx.net", "mx00.mail.com", "mx003.sun-inet.or.jp",
+	"mx004.sun-inet.or.jp", "mx01.au.com", "mx01.gmx.net", "mx01.mail.com", "mx01.mail.icloud.com", "mx01.sweep-on.net",
+	"mx02.au.com", "mx02.mail.icloud.com", "mx02.sweep-on.net", "mx03.auone-net.jp", "mx03.sweep-on.net", "mx04.sweep-on.net",
+	"mx1.eonet.ne.jp", "mx1.mail.yahoo.co.jp", "mx1.nuro.jp", "mx1.qq.com", "mx11.au.com", "mx12.au.com",
+	"mx13.au.com", "mx14.au.com", "mx2.mail.gol.com", "mx2.mail.yahoo.co.jp", "mx2.ncom.ad.jp", "mx2.nifty.com",
+	"mx2.nuro.jp", "mx2.qq.com", "mx21.au.com", "mx22.au.com", "mx23.au.com", "mx24.au.com",
+	"mx3.mail.yahoo.co.jp", "mx3.ncom.ad.jp", "mx3.qq.com", "mx5.mail.yahoo.co.jp", "mx6.basmail.jp", "mxi01.ic-net.or.jp",
+	"mxi02.ic-net.or.jp", "mxo.coralnet.or.jp", "outlook-com.olc.protection.outlook.com", "qt-mx.xspmail.jp", "smartsrv1.cynet.co.jp", "smartsrv2.cynet.co.jp",
+	"smtp.ceres.ne.jp", "ybbmx1.mail.yahoo.co.jp", "zmx1.mail.yahoo.co.jp",
+}

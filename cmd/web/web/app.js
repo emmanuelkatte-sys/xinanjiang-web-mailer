@@ -645,7 +645,16 @@ function renderTemplateEditor(t) {
   const isNew = !t;
   t = t || { name: '', subject: '', text_body: '', html_body: '', charset: 'UTF-8', transfer_encoding: 'base64', attachments: [] };
   const vars = (state.meta.vars_help || []);
-  const varChips = vars.map((v) => `<button type="button" class="tag" data-var="${esc(v.key)}" title="${esc(v.label)}">{${esc(v.key)}}</button>`).join('');
+  const byFamily = new Map();
+  for (const v of vars) {
+    if (!byFamily.has(v.label)) byFamily.set(v.label, []);
+    byFamily.get(v.label).push(v);
+  }
+  const varGroups = [...byFamily.entries()].map(([fam, list]) => `
+    <div style="margin-bottom:9px">
+      <div class="hint" style="margin-bottom:4px">${esc(fam)}</div>
+      <div class="tag-list">${list.map((v) => `<button type="button" class="tag" data-var="${esc(v.key)}">{${esc(v.key)}}</button>`).join('')}</div>
+    </div>`).join('');
   const atts = t.attachments || [];
 
   const body = `
@@ -655,13 +664,16 @@ function renderTemplateEditor(t) {
       <label class="field"><span class="field-label">字符集</span><input class="input" id="tp-charset" value="${esc(t.charset)}"></label>
       <label class="field"><span class="field-label">传输编码</span>
         <select class="select" id="tp-enc">${['base64', 'quoted-printable', '8bit'].map((e) => `<option ${e === t.transfer_encoding ? 'selected' : ''}>${e}</option>`).join('')}</select></label>
+      <label class="check"><input type="checkbox" id="tp-htmlbody" ${t.html_as_body ? 'checked' : ''}> 正文按 HTML 发送</label>
     </div>
     <label class="field" style="margin-top:14px"><span class="field-label">正文（纯文本）</span>
       <textarea class="textarea" id="tp-text" rows="5">${esc(t.text_body)}</textarea></label>
     <label class="field" style="margin-top:14px"><span class="field-label">HTML 正文</span>
       <textarea class="textarea" id="tp-html" rows="7">${esc(t.html_body)}</textarea></label>
-    <div class="field" style="margin-top:12px"><span class="field-label">可用变量（点击插入）</span>
-      <div class="tag-list">${varChips}</div></div>
+    <div class="field" style="margin-top:12px">
+      <span class="field-label">可用变量（${vars.length} 个，点击插入到光标处）</span>
+      <div class="card-body" style="padding:10px 12px;background:var(--panel-2);border-radius:10px;border:1px solid var(--line)">${varGroups}</div>
+    </div>
     <div class="row" style="margin-top:16px">
       <button class="btn btn-primary" id="tp-save">${I.check}<span>保存模板</span></button>
       ${isNew ? '' : `<input class="input" id="tp-file" type="file" style="max-width:240px">
@@ -681,7 +693,9 @@ function renderTemplateEditor(t) {
       name: $('#tp-name').value.trim(), subject: $('#tp-subject').value,
       text_body: $('#tp-text').value, html_body: $('#tp-html').value,
       charset: $('#tp-charset').value.trim() || 'UTF-8',
-      transfer_encoding: $('#tp-enc').value, headers: [],
+      transfer_encoding: $('#tp-enc').value,
+      html_as_body: $('#tp-htmlbody').checked,
+      headers: [],
     };
     try {
       await api(isNew ? '/templates' : `/templates/${t.id}`, { method: isNew ? 'POST' : 'PUT', body: payload });

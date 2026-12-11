@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -452,8 +453,8 @@ func (r *runner) process(ctx context.Context, item store.TaskItem) bool {
 
 	// 选通道
 	var (
-		account *store.SMTPAccount
-		from    string
+		account  *store.SMTPAccount
+		from     string
 		fromName string
 	)
 	if r.settings.Mode == config.ModePostOffice {
@@ -490,25 +491,39 @@ func (r *runner) process(ctx context.Context, item store.TaskItem) bool {
 		fromName = r.settings.SenderName
 	}
 
-	// 渲染
+	// 渲染（原版：正文 + HTML正文(bool)，以及收件人级自定义变量）
 	rcpt := item.Recipient
 	_, rcptDomain := splitEmail(rcpt)
+	fromDomain := domainOf(from)
+	if fromDomain == "" {
+		fromDomain = heloDomainFor(r.settings)
+	}
+	msgID := deliver.NewMessageID(fromDomain)
+	boundary := deliver.NewBoundary()
+	isHTML := strings.TrimSpace(r.tpl.HTMLBody) != "" || r.tpl.HTMLAsBody
+
 	vctx := &vars.Context{
-		SenderName:   fromName,
-		SenderEmail:  from,
-		SenderLocal:  localPart(from),
-		SenderDomain: domainOf(from),
-		ReplyTo:      from,
-		ToEmail:      rcpt,
-		ToName:       item.RcptName,
-		ToDomain:     rcptDomain,
-		Seq:          item.Seq,
-		BatchID:      fmt.Sprintf("T%d", r.task.ID),
-		MailID:       fmt.Sprintf("T%d-%d", r.task.ID, item.Seq),
-		Charset:      r.tpl.Charset,
-		IsHTML:       strings.TrimSpace(r.tpl.HTMLBody) != "",
-		ThreatScore:  0,
-		Extra:        map[string]string{},
+		SenderName:       fromName,
+		SenderEmail:      from,
+		SenderLocal:      localPart(from),
+		SenderDomain:     fromDomain,
+		ReplyTo:          from,
+		ReturnPath:       from,
+		ToEmail:          rcpt,
+		ToName:           item.RcptName,
+		ToDomain:         rcptDomain,
+		Seq:              item.Seq,
+		BatchID:          fmt.Sprintf("T%d", r.task.ID),
+		MailID:           fmt.Sprintf("T%d-%d", r.task.ID, item.Seq),
+		MessageID:        msgID,
+		TaskID:           r.task.ID,
+		Boundary:         boundary,
+		Charset:          r.tpl.Charset,
+		TransferEncoding: r.tpl.TransferEncoding,
+		LocalIP:          localIP(),
+		IsHTML:           isHTML,
+		ThreatScore:      0,
+		Extra:            item.Vars,
 	}
 	if len(r.attachments) > 0 {
 		vctx.Attachment = r.attachments[0].FileName
@@ -518,6 +533,11 @@ func (r *runner) process(ctx context.Context, item store.TaskItem) bool {
 	subject := renderer.Render(r.tpl.Subject, vctx).Text
 	textBody := renderer.Render(r.tpl.TextBody, vctx).Text
 	htmlBody := renderer.Render(r.tpl.HTMLBody, vctx).Text
+	if r.tpl.HTMLAsBody && strings.TrimSpace(htmlBody) == "" {
+		// 勾选「正文按 HTML 发送」：正文即 HTML，不再重复发一份纯文本
+		htmlBody = textBody
+		textBody = ""
+	}
 
 	msg := &deliver.Message{
 		From:      from,
@@ -531,6 +551,8 @@ func (r *runner) process(ctx context.Context, item store.TaskItem) bool {
 		Encoding:  firstNonEmpty(r.tpl.TransferEncoding, "base64"),
 		Mask:      r.settings.HeaderDisableMask,
 		Perturb:   r.settings.HTMLPerturb,
+		MessageID: msgID,
+		Boundary:  boundary,
 	}
 	for _, a := range r.attachments {
 		msg.Attachments = append(msg.Attachments, deliver.Attachment{
@@ -544,8 +566,6 @@ func (r *runner) process(ctx context.Context, item store.TaskItem) bool {
 		r.finish(item, config.StateFail, 0, "组包失败："+berr.Error(), "", accountID(account), start, store.SendLog{})
 		return false
 	}
-	msgID := extractMessageID(built)
-
 	logEntry := store.SendLog{
 		TaskID:    r.task.ID,
 		ItemID:    item.ID,
@@ -582,6 +602,9 @@ func (r *runner) process(ctx context.Context, item store.TaskItem) bool {
 		ok, code, errText = res.OK, res.Code, res.Error
 		retryable, noSuch = res.Retryable, res.NoSuchUser
 		stage, mxHost, smtpIP = res.Stage, account.Addr(), res.SMTPIP
+		if len(res.MXTried) > 1 {
+			res.Error = strings.TrimSpace(res.Error + " | 尝试：" + strings.Join(res.MXTried, ", "))
+		}
 		heloName, tlsProfile, ja3 = res.HELO, res.Profile, res.JA3
 		logEntry.Account = account.Name
 		_ = r.d.db.MarkAccountResult(ctx, account.ID, res.OK, r.settings.FailThreshold)
@@ -729,11 +752,11 @@ func (r *runner) backtest(ctx context.Context, item store.TaskItem) {
 // ── 账户池 ──
 
 type accountPool struct {
-	mu      sync.Mutex
-	items   []store.SMTPAccount
-	inUse   map[int64]int
-	limit   int
-	rr      int
+	mu    sync.Mutex
+	items []store.SMTPAccount
+	inUse map[int64]int
+	limit int
+	rr    int
 }
 
 func newAccountPool(items []store.SMTPAccount, perAccount int) *accountPool {
@@ -816,17 +839,6 @@ func firstNonEmpty(vals ...string) string {
 	return ""
 }
 
-func extractMessageID(raw []byte) string {
-	s := string(raw)
-	for _, line := range strings.Split(s, "\n") {
-		line = strings.TrimRight(line, "\r")
-		if len(line) > 11 && strings.EqualFold(line[:11], "Message-ID:") {
-			return strings.TrimSpace(line[11:])
-		}
-	}
-	return ""
-}
-
 // firstFieldAfter 在响应文本里找 `key` 之后的第一个空白分隔字段。
 func firstFieldAfter(reply, key string) string {
 	i := strings.Index(reply, key)
@@ -841,3 +853,18 @@ func firstFieldAfter(reply, key string) string {
 }
 
 func itoa(i int) string { return fmt.Sprintf("%d", i) }
+
+// localIP 返回本机出口地址（原版 变量服务.取本机IP 的等价实现）。
+var localIPOnce = sync.OnceValue(func() string {
+	conn, err := net.Dial("udp", "8.8.8.8:80")
+	if err != nil {
+		return "127.0.0.1"
+	}
+	defer conn.Close()
+	if addr, ok := conn.LocalAddr().(*net.UDPAddr); ok {
+		return addr.IP.String()
+	}
+	return "127.0.0.1"
+})
+
+func localIP() string { return localIPOnce() }

@@ -377,3 +377,93 @@ func equalFold(a, b string) bool {
 
 var _ = io.Discard
 var _ = slog.Default
+
+// TestRecipientVarsAndHTMLBody 覆盖原版两项语义：
+//  1. 收件人级自定义变量（收件人.变量 Dictionary）参与模板替换；
+//  2. 模板「正文 + HTML正文(bool)」——勾选后正文按 HTML 发送。
+func TestRecipientVarsAndHTMLBody(t *testing.T) {
+	mock, err := testutil.StartMockSMTP()
+	if err != nil {
+		t.Fatalf("mock: %v", err)
+	}
+	defer mock.Close()
+
+	db := newDB(t)
+	ctx := context.Background()
+	settings := config.Default()
+	settings.Mode = config.ModePostOffice
+	settings.Concurrency = 1
+	settings.IntervalMS = 0
+	settings.Retries = 0
+	settings.SenderEmailFixed = true
+	settings.SenderEmail = "sender@example.com"
+
+	uid, err := db.CreateUser(ctx, "v@example.com", "变量", "password123", "admin")
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	if err := db.SaveSettings(ctx, uid, settings); err != nil {
+		t.Fatalf("SaveSettings: %v", err)
+	}
+	listID, err := db.SaveList(ctx, store.List{UserID: uid, Name: "变量名单"})
+	if err != nil {
+		t.Fatalf("SaveList: %v", err)
+	}
+	if _, err := db.ImportRecipients(ctx, listID, "v@example.org,变量人,city=Osaka;order=42\n"); err != nil {
+		t.Fatalf("ImportRecipients: %v", err)
+	}
+	// 校验变量已入库
+	entries, err := db.PendingRecipients(ctx, listID)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("PendingRecipients: %v %d", err, len(entries))
+	}
+	if entries[0].Vars["city"] != "Osaka" || entries[0].Vars["order"] != "42" {
+		t.Fatalf("收件人变量未保存：%+v", entries[0].Vars)
+	}
+
+	tplID, err := db.SaveTemplate(ctx, store.Template{
+		UserID: uid, Name: "HTML正文", Subject: "订单 {order}",
+		TextBody: "<b>{order}-{city}-{recipient_name}</b>", HTMLAsBody: true,
+		Charset: "UTF-8", TransferEncoding: "base64",
+	})
+	if err != nil {
+		t.Fatalf("SaveTemplate: %v", err)
+	}
+	if _, err := db.SaveAccount(ctx, store.SMTPAccount{
+		UserID: uid, Name: "mock", Host: mock.Host(), Port: mock.Port(),
+		Encryption: config.TLSDisabled, Enabled: true, FromEmail: "sender@example.com",
+	}); err != nil {
+		t.Fatalf("SaveAccount: %v", err)
+	}
+	task, err := db.CreateTask(ctx, store.CreateTaskInput{
+		UserID: uid, Name: "变量测试", TemplateID: tplID, ListID: listID, Settings: settings,
+	})
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	disp := queue.New(db, queue.NewHub())
+	t.Cleanup(disp.Shutdown)
+	if err := disp.Start(task.ID); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	waitDone(t, db, disp, task.ID, 20*time.Second)
+
+	counters, _ := db.RecomputeCounters(ctx, task.ID)
+	if counters.OK != 1 {
+		t.Fatalf("期望 1 封成功，实际 %+v", counters)
+	}
+	got := mock.Received()
+	if len(got) != 1 {
+		t.Fatalf("期望 1 封，实际 %d", len(got))
+	}
+	body := got[0]
+	if !bytes.Contains([]byte(body), []byte("Content-Type: text/html")) {
+		t.Fatalf("正文应按 HTML 发送，实际：\n%s", body)
+	}
+	decoded := decodeBase64Parts(body)
+	for _, want := range []string{"42", "Osaka", "变量人"} {
+		if !bytes.Contains([]byte(decoded), []byte(want)) {
+			t.Fatalf("变量 %q 未替换，解码正文：%s", want, decoded)
+		}
+	}
+}

@@ -25,23 +25,24 @@ type Attachment struct {
 
 // Message 是构造一封信所需的全部输入。
 type Message struct {
-	From      string // addr-spec
-	FromName  string
-	To        string
-	ToName    string
-	ReplyTo   string
-	Subject   string
-	Text      string
-	HTML      string
-	Charset   string // 默认 UTF-8
-	Encoding  string // base64 | quoted-printable | 8bit
-	Extra     []header.Header
+	From        string // addr-spec
+	FromName    string
+	To          string
+	ToName      string
+	ReplyTo     string
+	Subject     string
+	Text        string
+	HTML        string
+	Charset     string // 默认 UTF-8
+	Encoding    string // base64 | quoted-printable | 8bit
+	Extra       []header.Header
 	Attachments []Attachment
-	Mask      int // 头禁用位图
-	Date      time.Time
-	MessageID string // 空则自动生成
-	Perturb   bool   // HTML 指纹扰动
-	HELO      string // 仅用于 Message-ID 域名兜底
+	Mask        int    // 头禁用位图
+	Boundary    string // 非空则用于 multipart 边界（与模板变量 {boundary} 一致）
+	Date        time.Time
+	MessageID   string // 空则自动生成
+	Perturb     bool   // HTML 指纹扰动
+	HELO        string // 仅用于 Message-ID 域名兜底
 }
 
 // Build 组装完整 RFC 5322 消息（CRLF 行尾），并应用头禁用位图。
@@ -71,7 +72,7 @@ func (m *Message) Build() ([]byte, error) {
 	}
 	msgID := m.MessageID
 	if msgID == "" {
-		msgID = fmt.Sprintf("<%s.%s@%s>", randAlnum(16), fmt.Sprintf("%x", now.UnixNano()), domain)
+		msgID = NewMessageID(domain)
 	}
 
 	body, contentType, err := m.buildBodyWithAttachments(charset, enc)
@@ -120,7 +121,7 @@ func (m *Message) buildBody(charset, enc string) (body, contentType string, err 
 
 	switch {
 	case html != "" && text != "":
-		boundary := randomBoundary()
+		boundary := m.nextBoundary()
 		var b strings.Builder
 		fmt.Fprintf(&b, "This is a multi-part message in MIME format.\r\n\r\n--%s\r\n", boundary)
 		b.WriteString("Content-Type: text/plain; charset=" + charset + "\r\n")
@@ -152,7 +153,7 @@ func (m *Message) buildBodyWithAttachments(charset, enc string) (string, string,
 	if err != nil {
 		return "", "", err
 	}
-	boundary := randomBoundary()
+	boundary := m.nextBoundary()
 	var b strings.Builder
 	fmt.Fprintf(&b, "This is a multi-part message in MIME format.\r\n\r\n--%s\r\n", boundary)
 	b.WriteString("Content-Type: " + innerCT + "\r\n")
@@ -276,6 +277,25 @@ func domainOf(addr string) string {
 
 func randomBoundary() string {
 	return "----=_Part_" + randAlnum(20)
+}
+
+// nextBoundary 返回本封使用的 MIME 边界（外部指定优先）。
+func (m *Message) nextBoundary() string {
+	if m.Boundary != "" {
+		return m.Boundary
+	}
+	return randomBoundary()
+}
+
+// NewBoundary 生成一个 MIME 边界，供调度器预先生成并注入变量 {boundary}。
+func NewBoundary() string { return randomBoundary() }
+
+// NewMessageID 按原版格式生成 Message-ID：<随机.hex@domain>。
+func NewMessageID(domain string) string {
+	if domain == "" {
+		domain = "localhost"
+	}
+	return fmt.Sprintf("<%s.%x@%s>", randAlnum(16), time.Now().UnixNano(), domain)
 }
 
 const alnumChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"

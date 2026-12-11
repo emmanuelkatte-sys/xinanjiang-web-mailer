@@ -287,3 +287,42 @@ runSelfTest / startMockSMTP / dash
 - 人名池：`person_name` `first_name` `last_name` `username` `username_random`
 - 时间组件：`mail_date` `rfc_date` `rfc2822_date` `timestamp`(已有) `unix_timestamp` `date`(已有) `time` `year` `yyyy` `month` `mm` `day` `dd` `hour` `minute` `second` `ss` `weekday` `timezone` `datetime`(已有)
 - 其他：`threatscore` `city` `country` `company` `address` `phone`
+
+---
+
+## 七、对齐进度（"完全跟随原版"执行记录）
+
+### 批次 1（2026-12-11）— P0 已闭环
+
+| 项 | 原版 | 现状 |
+| --- | --- | --- |
+| 模板变量 | 约 110 个（#US 实测） | ✅ **116 个**，按 10 族分组（发件人/收件人/信封/主题正文/协议主机/标识/随机/人名/时间/画像），`TestCoverage` 全量断言 |
+| 收件人级自定义变量 | `收件人.变量 Dictionary<string,string>` | ✅ 导入格式 `email,姓名,k=v;k2=v2`，`recipients.vars_json` 落库、`task_items` 快照、渲染时优先于内置变量 |
+| 多 MX 回退 | 逐个尝试，全挂才报「全部 MX 连接失败」 | ✅ `resolveTargets` 取全部 MX，连接/握手失败换下一条，错误里带尝试链 |
+| 模板 HTML 语义 | 正文 + HTML正文(bool) | ✅ `templates.html_as_body`：勾选后正文按 `text/html` 发送，`{content_type}`/`{body}` 跟随 |
+| 真域名池 | 350+ | ✅ **239 个站点域名** + 111 个 MX 主机（从 #US 原样提取，见 `internal/helo/domains_gen.go`） |
+| 名字池 | 数百 | ✅ 英文男名 70 / 英文女名 50 / 英文姓 97 / 日名 60 / 日姓 39（`internal/vars/names_gen.go`） |
+| Message-ID / MIME 边界 | 预生成并可用于变量 | ✅ `deliver.NewMessageID` / `deliver.NewBoundary`，变量 `{message_id}` `{boundary}` 与实际报文一致 |
+
+### 批次 2 待做（P1 规避细节）
+
+- DKIM 随机头子集（`随机头子集`）
+- Date 抖动（`GetJitteredDate`）
+- HTML 实体变体（`实体变体` / `EntityPattern`）
+- 随机 X-Mailer 值（`生成XMailer`）
+- 量子 TLS 协商失败降级
+- TLS session 注入（`injectSession`）
+
+### 批次 3 待做（P2 吞吐）
+
+- 通道池连接复用 + `每连接上限` 生效
+- 特快连接池（按 HELO+目标域复用）
+- 本轮停用 / 重置本轮
+- CPU% / 内存 / 阶段耗时
+
+### 批次 4 待做（P3 界面）
+
+- SMTP 页：搜索、全选/全不选、内联编辑、名称重排
+- 模板页：一键清空正文与附件
+- 导入收件人编码探测（GBK/UTF-8）
+- 模板校验：空主题、空正文、字符集、附件不存在

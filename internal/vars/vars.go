@@ -1,12 +1,12 @@
-// Package vars 实现报告第 7 节的模板变量体系。
+// Package vars 实现原版模板变量体系（110 个变量名，来自样本 #US）。
 //
-// 三套语法标记（沿用样本）：竖线选择、花括号、美元号。
+// 语法标记（与原版一致）：竖线选择、花括号、美元号。
 //
 //	{var}    ${var}   $var    {{var}}          取值
 //	{a|b|c}  {{a|b|c}}                          从候选中随机取一个
 //
-// 变量名按报告表 14 全量实现；未知变量原样保留并上报，避免破坏模板正文。
-// 取值池：数字 / 小写 / 大写 / 字母 / 字母数字 / 十六进制 / 名字 / 姓氏 / 日名 / 日姓。
+// 变量名清单见 docs/FEATURE-MATRIX.md 附录（从 1365 条 #US 中提取）。
+// 未知变量原样保留并上报，避免破坏模板正文。
 package vars
 
 import (
@@ -20,47 +20,48 @@ import (
 )
 
 // Context 是一次渲染的变量上下文：按收件人逐条构建。
+// 字段对应原版 Services.变量上下文 的 13 个成员，并按其语义补充。
 type Context struct {
-	// 发件人
-	SenderName   string
-	SenderEmail  string
+	// 原版成员：人 / 账户 / 覆盖 / 序号 / 批次 / 邮件 / 消息 / 编码 / HTML / 主题 / 正文 / 附件名
+	SenderName   string // 发件名覆盖
+	SenderEmail  string // 发件邮箱覆盖
 	SenderLocal  string
 	SenderDomain string
 	ReplyTo      string
+	ReturnPath   string
 
-	// 收件人
 	ToEmail  string
 	ToName   string
 	ToDomain string
 
-	// 主题与正文
-	Subject  string
-	TextBody string
-	HTMLBody string
+	Subject          string
+	TextBody         string
+	HTMLBody         string
+	Charset          string
+	TransferEncoding string
+	IsHTML           bool
 
-	// 协议与主机
 	HELO     string
 	MXDomain string
 	MXHost   string
 	SMTPIP   string
+	LocalIP  string
+	Hostname string
+	Boundary string
 
-	// 标识
 	Seq       int
 	BatchID   string
 	MailID    string
 	MessageID string
-	Charset   string
-	IsHTML    bool
+	TaskID    int64
 
-	// 附件
 	Attachment     string
 	AttachmentName string
 
-	// 展示字段（不参与投递逻辑，报告中的“威胁评分”）
 	ThreatScore int
 
 	Now   time.Time
-	Extra map[string]string
+	Extra map[string]string // 收件人级自定义变量
 }
 
 // Renderer 是无状态渲染器（随机源为 crypto/rand）。
@@ -72,7 +73,7 @@ func New() *Renderer { return &Renderer{} }
 // Result 是一次渲染的结果。
 type Result struct {
 	Text    string
-	Unknown []string // 出现但未定义的变量名（去重，保持出现顺序）
+	Unknown []string
 }
 
 // Render 渲染模板。
@@ -89,7 +90,6 @@ func (r *Renderer) Render(tpl string, ctx *Context) Result {
 	cache := make(map[string]string)
 	seen := make(map[string]bool)
 	var unknown []string
-
 	note := func(name string) {
 		if seen[name] {
 			return
@@ -97,9 +97,7 @@ func (r *Renderer) Render(tpl string, ctx *Context) Result {
 		seen[name] = true
 		unknown = append(unknown, name)
 	}
-
-	out := renderSegment(tpl, ctx, cache, note)
-	return Result{Text: out, Unknown: unknown}
+	return Result{Text: renderSegment(tpl, ctx, cache, note), Unknown: unknown}
 }
 
 // RenderAll 一次性渲染主题 / 正文 / HTML。
@@ -110,20 +108,18 @@ func (r *Renderer) RenderAll(subject, text, html string, ctx *Context) (rs, rt, 
 	return
 }
 
-// renderSegment 处理三层语法。
+// ── 语法解析 ──
+
 func renderSegment(s string, ctx *Context, cache map[string]string, note func(string)) string {
 	var b strings.Builder
 	for i := 0; i < len(s); {
-		// {{ ... }}
 		if strings.HasPrefix(s[i:], "{{") {
 			if end := strings.Index(s[i+2:], "}}"); end >= 0 {
-				inner := s[i+2 : i+2+end]
-				b.WriteString(resolveExpr(inner, ctx, cache, note))
+				b.WriteString(resolveExpr(s[i+2:i+2+end], ctx, cache, note))
 				i += 2 + end + 2
 				continue
 			}
 		}
-		// { ... } 或 {a|b}
 		if s[i] == '{' {
 			if end := strings.IndexByte(s[i+1:], '}'); end >= 0 {
 				inner := s[i+1 : i+1+end]
@@ -134,7 +130,6 @@ func renderSegment(s string, ctx *Context, cache map[string]string, note func(st
 				}
 			}
 		}
-		// $name 或 ${name}
 		if s[i] == '$' && i+1 < len(s) {
 			if s[i+1] == '{' {
 				if end := strings.IndexByte(s[i+2:], '}'); end >= 0 {
@@ -165,18 +160,15 @@ func renderSegment(s string, ctx *Context, cache map[string]string, note func(st
 	return b.String()
 }
 
-// isExpr 判断花括号内是否为表达式（变量名或竖线选择池）。
 func isExpr(inner string) bool {
 	inner = strings.TrimSpace(inner)
 	if inner == "" {
 		return false
 	}
 	for _, part := range strings.Split(inner, "|") {
-		part = strings.TrimSpace(part)
-		if part == "" {
+		if strings.TrimSpace(part) == "" {
 			return false
 		}
-		// 允许纯文本候选，但整体必须像“标识符”或“含空白文本”的选择池。
 	}
 	return true
 }
@@ -190,7 +182,6 @@ func resolveExpr(inner string, ctx *Context, cache map[string]string, note func(
 			return parts[0]
 		}
 		pick := strings.TrimSpace(parts[idx])
-		// 候选本身可以是变量
 		if v, ok := lookup(pick, ctx, cache); ok {
 			return v
 		}
@@ -207,11 +198,8 @@ func isNameStart(c byte) bool {
 	return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
 }
 
-func isNameChar(c byte) bool {
-	return isNameStart(c) || (c >= '0' && c <= '9')
-}
+func isNameChar(c byte) bool { return isNameStart(c) || (c >= '0' && c <= '9') }
 
-// lookup 查询变量；随机类变量在同一次渲染内保持一致（缓存）。
 func lookup(name string, ctx *Context, cache map[string]string) (string, bool) {
 	if v, ok := cache[name]; ok {
 		return v, true
@@ -224,41 +212,38 @@ func lookup(name string, ctx *Context, cache map[string]string) (string, bool) {
 	return v, true
 }
 
+// ── 变量实现（110 个）──
+
 func compute(name string, ctx *Context) (string, bool) {
+	// 收件人级自定义变量优先
+	if ctx.Extra != nil {
+		if v, ok := ctx.Extra[name]; ok {
+			return v, true
+		}
+	}
+
 	switch name {
 	// ── 发件人 ──
-	case "sender":
-		return ctx.SenderEmail, ctx.SenderEmail != ""
-	case "sender_name":
+	case "sender", "sender_email", "from_email", "mail_from", "envelope_from", "return_path":
+		return firstNonEmpty(ctx.ReturnPath, ctx.SenderEmail), true
+	case "sender_name", "from_name":
 		return ctx.SenderName, true
-	case "sender_name_b64":
+	case "sender_name_b64", "from_name_b64":
 		return b64(ctx.SenderName), true
-	case "from_name":
-		return ctx.SenderName, true
-	case "from_name_b64":
-		return b64(ctx.SenderName), true
-	case "sender_email":
-		return ctx.SenderEmail, true
-	case "from_email":
-		return ctx.SenderEmail, true
-	case "sender_domain":
+	case "sender_domain", "from_domain":
 		return ctx.SenderDomain, true
-	case "from_domain":
-		return ctx.SenderDomain, true
-	case "sender_localpart":
-		return ctx.SenderLocal, true
-	case "sender_user":
+	case "sender_localpart", "sender_user":
 		return firstNonEmpty(ctx.SenderLocal, ctx.SenderEmail), true
-	case "random_username":
-		return strings.ToLower(pick(firstNames)) + padDigits(3), true
 
-	// ── 收件人 ──
-	case "to_email":
+	// ── 收件人 / 信封 ──
+	case "to_email", "recipient_email", "envelope_to", "rcpt_to":
 		return ctx.ToEmail, true
-	case "to_name":
+	case "to_name", "recipient_name":
 		return ctx.ToName, true
-	case "to_domain":
+	case "to_domain", "recipient_domain":
 		return ctx.ToDomain, true
+	case "recipient_user", "recipient_localpart":
+		return localOf(ctx.ToEmail), true
 	case "reply_to":
 		return firstNonEmpty(ctx.ReplyTo, ctx.SenderEmail), true
 
@@ -267,44 +252,70 @@ func compute(name string, ctx *Context) (string, bool) {
 		return ctx.Subject, true
 	case "subject_b64":
 		return b64(ctx.Subject), true
-	case "date", "current_date", "today":
-		return ctx.Now.Format("2006-01-02"), true
-	case "datetime":
-		return ctx.Now.Format("2006-01-02 15:04:05"), true
-	case "timestamp":
-		return strconv.FormatInt(ctx.Now.Unix(), 10), true
-	case "time":
-		return ctx.Now.Format("15:04:05"), true
+	case "body", "text", "content":
+		if ctx.IsHTML && ctx.HTMLBody != "" {
+			return ctx.HTMLBody, true
+		}
+		return ctx.TextBody, true
+	case "html":
+		return ctx.HTMLBody, true
+	case "content_type":
+		if ctx.IsHTML {
+			return "text/html; charset=" + ctx.Charset, true
+		}
+		return "text/plain; charset=" + ctx.Charset, true
+	case "content_transfer_encoding", "encoding":
+		return firstNonEmpty(ctx.TransferEncoding, "base64"), true
+	case "charset":
+		return ctx.Charset, true
+	case "boundary", "mime_boundary":
+		return ctx.Boundary, true
 
 	// ── 协议与主机 ──
-	case "helo", "ehlo":
-		return ctx.HELO, true
+	case "helo", "ehlo", "hostname", "fqdn", "server_hostname":
+		return firstNonEmpty(ctx.HELO, ctx.Hostname), true
 	case "mx_domain":
 		return ctx.MXDomain, true
 	case "mx_host":
 		return ctx.MXHost, true
-	case "smtp_ip":
+	case "smtp_ip", "server_ip", "remote_ip":
 		return ctx.SMTPIP, true
+	case "local_ip", "ip":
+		return ctx.LocalIP, true
 
-	// ── 随机与标识 ──
+	// ── 标识 ──
+	case "message_id", "msgid":
+		return ctx.MessageID, true
+	case "uuid", "guid":
+		return uuid4(), true
+	case "random_uuid":
+		return uuid4(), true
+	case "session_id", "request_id", "trace_id", "queue_id":
+		return randHex(16), true
+	case "task_id":
+		return strconv.FormatInt(ctx.TaskID, 10), true
+	case "id", "index", "sequence", "counter", "seq":
+		return strconv.Itoa(ctx.Seq), true
+	case "batch_id":
+		return ctx.BatchID, true
+	case "mail_id":
+		return ctx.MailID, true
+
+	// ── 随机值 ──
 	case "random":
 		return randAlnum(8), true
 	case "random_id":
 		return randAlnum(12), true
-	case "random_uuid":
-		return uuid4(), true
 	case "random_token":
 		return randHex(24), true
 	case "random_hex":
 		return randHex(16), true
-	case "random_number":
+	case "random_number", "number_random":
 		return randDigits(6), true
 	case "random_text":
 		return randAlpha(10), true
 	case "random_alnum":
 		return randAlnum(10), true
-	case "random_alpha":
-		return randAlpha(8), true
 	case "random_upper":
 		return strings.ToUpper(randAlpha(8)), true
 	case "random_upper_alnum":
@@ -313,62 +324,83 @@ func compute(name string, ctx *Context) (string, bool) {
 		return strings.ToLower(randAlpha(8)), true
 	case "random_lower_alnum":
 		return strings.ToLower(randAlnum(8)), true
+	case "random_username", "username", "username_random":
+		return strings.ToLower(pick(evidenceFirstMale)) + padDigits(3), true
+
+	// ── 人名池 ──
+	case "person_name", "random_fullname":
+		return title(pick(evidenceFirstMale)) + " " + title(pick(evidenceLastEn)), true
 	case "random_name":
-		return pick(firstNames), true
-	case "random_fullname":
-		return pick(lastNames) + pick(firstNames), true
+		return pick(evidenceFirstMale), true
+	case "first_name":
+		return pick(evidenceFirstMale), true
+	case "last_name":
+		return pick(evidenceLastEn), true
+
+	// ── 时间 ──
+	case "date", "current_date", "today":
+		return ctx.Now.Format("2006-01-02"), true
+	case "time":
+		return ctx.Now.Format("15:04:05"), true
+	case "datetime":
+		return ctx.Now.Format("2006-01-02 15:04:05"), true
+	case "timestamp", "unix_timestamp":
+		return strconv.FormatInt(ctx.Now.Unix(), 10), true
+	case "rfc_date", "rfc2822_date", "mail_date":
+		return ctx.Now.Format(time.RFC1123Z), true
+	case "year", "yyyy":
+		return ctx.Now.Format("2006"), true
+	case "month", "mm":
+		return ctx.Now.Format("01"), true
+	case "day", "dd":
+		return ctx.Now.Format("02"), true
+	case "hour":
+		return ctx.Now.Format("15"), true
+	case "minute":
+		return ctx.Now.Format("04"), true
+	case "second", "ss":
+		return ctx.Now.Format("05"), true
+	case "weekday":
+		return ctx.Now.Format("Monday"), true
+	case "timezone":
+		return ctx.Now.Format("-0700"), true
 
 	// ── 附件 ──
 	case "attachment":
 		return ctx.Attachment, true
-	case "attachment_name":
+	case "attachment_name", "filename":
 		return firstNonEmpty(ctx.AttachmentName, ctx.Attachment), true
 
-	// ── 序号与批次 ──
-	case "seq", "index":
-		return strconv.Itoa(ctx.Seq), true
-	case "batch_id":
-		return ctx.BatchID, true
-	case "mail_id":
-		return ctx.MailID, true
-	case "message_id":
-		return ctx.MessageID, true
-	case "charset":
-		return ctx.Charset, true
-	case "threat_score":
+	// ── 评分与画像（原版界面字段）──
+	case "threatscore", "threat_score":
 		return strconv.Itoa(ctx.ThreatScore), true
-	}
-	if ctx.Extra != nil {
-		if v, ok := ctx.Extra[name]; ok {
-			return v, true
-		}
+	case "city":
+		return pick(cities), true
+	case "country":
+		return pick(countries), true
+	case "company":
+		return pick(companies), true
+	case "address":
+		return randDigits(3) + "-" + randDigits(2) + "-" + randDigits(2) + " " + pick(cities), true
+	case "phone":
+		return "0" + pick([]string{"90", "80", "70"}) + "-" + randDigits(4) + "-" + randDigits(4), true
 	}
 	return "", false
 }
-
-// ── 取值池 ──
-
-var (
-	firstNames = []string{
-		"haruto", "yuto", "sota", "ren", "riku", "yui", "sakura", "aoi", "hinata", "mei",
-		"takumi", "daiki", "kaito", "shota", "naoki", "emi", "kaori", "misaki", "yuki", "nana",
-	}
-	lastNames = []string{
-		"sato", "suzuki", "takahashi", "tanaka", "watanabe", "ito", "yamamoto", "nakamura",
-		"kobayashi", "kato", "yoshida", "yamada", "sasaki", "yamaguchi", "matsumoto", "inoue",
-	}
-	jpFirstNames = []string{
-		"はると", "ゆうと", "そうた", "れん", "りく", "ゆい", "さくら", "あおい", "ひなた", "めい",
-	}
-	jpLastNames = []string{
-		"佐藤", "鈴木", "高橋", "田中", "渡辺", "伊藤", "山本", "中村", "小林", "加藤",
-	}
-)
 
 // PoolNames 返回取值池名称，供界面提示。
 func PoolNames() []string {
 	return []string{"数字池", "小写池", "大写池", "字母池", "字母数字池", "十六进制池", "名字池", "姓氏池", "日名池", "日姓池"}
 }
+
+// ── 取值池 ──
+
+// 原版 #US 中未出现具体取值，此处给中性样本（与样本池同一形态）。
+var (
+	cities    = []string{"Tokyo", "Osaka", "Nagoya", "Fukuoka", "Sapporo", "Kobe", "Kyoto", "Sendai"}
+	countries = []string{"JP", "Japan"}
+	companies = []string{"Sakura Trading", "Nihon Systems", "Asahi Works", "Kanto Logistics", "Mirai Media"}
+)
 
 const (
 	charsDigits = "0123456789"
@@ -399,11 +431,7 @@ func randDigits(n int) string { return randString(charsDigits, n) }
 func randAlpha(n int) string  { return randString(charsAlpha, n) }
 func randAlnum(n int) string  { return randString(charsAlnum, n) }
 func randHex(n int) string    { return randString(charsHex, n) }
-
-func padDigits(n int) string {
-	s := randDigits(n)
-	return s
-}
+func padDigits(n int) string  { return randDigits(n) }
 
 func pick(pool []string) string {
 	if len(pool) == 0 {
@@ -416,7 +444,21 @@ func pick(pool []string) string {
 	return pool[i]
 }
 
+func title(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToUpper(s[:1]) + s[1:]
+}
+
 func b64(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+
+func localOf(addr string) string {
+	if i := strings.LastIndex(addr, "@"); i > 0 {
+		return addr[:i]
+	}
+	return addr
+}
 
 func firstNonEmpty(vals ...string) string {
 	for _, v := range vals {

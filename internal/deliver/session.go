@@ -18,16 +18,16 @@ import (
 
 // 失败阶段标记，对应报告中的三类典型失败点。
 const (
-	StageDNS     = "dns"
-	StageConnect = "connect"
-	StageTLS     = "tls"
-	StageEHLO    = "ehlo"
+	StageDNS      = "dns"
+	StageConnect  = "connect"
+	StageTLS      = "tls"
+	StageEHLO     = "ehlo"
 	StageStartTLS = "starttls"
-	StageAuth    = "auth"
-	StageMail    = "mail"
-	StageRcpt    = "rcpt"
-	StageData    = "data"
-	StageDone    = "done"
+	StageAuth     = "auth"
+	StageMail     = "mail"
+	StageRcpt     = "rcpt"
+	StageData     = "data"
+	StageDone     = "done"
 )
 
 // Result 是一次投递的结果。
@@ -42,6 +42,7 @@ type Result struct {
 	NoSuchUser bool
 
 	MXHost     string
+	MXTried    []string
 	SMTPIP     string
 	HELO       string
 	TLSVersion string
@@ -65,14 +66,14 @@ type Delivery struct {
 	Message []byte
 
 	// 直投（特快）参数
-	Direct    bool
-	MXDomain  string // 收件域（空则从 To[0] 推导）
-	DNS       string // 自定义 DNS
-	HELO      string
-	TLSMode   string // 无|SSL|StartTLS|自动
-	Profile   string
-	Proxy     string
-	Timeout   time.Duration
+	Direct   bool
+	MXDomain string // 收件域（空则从 To[0] 推导）
+	DNS      string // 自定义 DNS
+	HELO     string
+	TLSMode  string // 无|SSL|StartTLS|自动
+	Profile  string
+	Proxy    string
+	Timeout  time.Duration
 
 	// 中继（邮局）参数
 	RelayHostPort string
@@ -81,8 +82,8 @@ type Delivery struct {
 	Insecure bool // TLS 跳过校验证书
 }
 
-// Send 执行投递。
-func (d *Delivery) Send(ctx context.Context) Result {
+// sendTo 对单个已解析目标执行一次投递。
+func (d *Delivery) sendTo(ctx context.Context, t mxTarget) Result {
 	start := time.Now()
 	res := Result{HELO: d.HELO, Profile: d.Profile}
 	finish := func() Result {
@@ -98,17 +99,9 @@ func (d *Delivery) Send(ctx context.Context) Result {
 		return finish()
 	}
 
-	// 1) 目标
-	target, mxHost, mxDomain, err := d.resolveTarget(ctx)
-	if err != nil {
-		res.Stage, res.Error = StageDNS, err.Error()
-		res.Retryable = true
-		return finish()
-	}
+	// 1) 目标（已由 Send 解析，含多 MX 逐个回退）
+	target, mxHost, mxDomain := t.Addr, t.Host, t.Domain
 	res.MXHost = mxHost
-	if mxDomain != "" {
-		res.MXHost = mxHost
-	}
 
 	// 2) 连接
 	dialer := Dialer{ProxyURL: d.Proxy, Timeout: d.Timeout}
@@ -342,27 +335,82 @@ func enhancedCode(reply string) string {
 	return ""
 }
 
-func (d *Delivery) resolveTarget(ctx context.Context) (target, mxHost, mxDomain string, err error) {
+// mxTarget 是一条可尝试的投递目标。
+type mxTarget struct {
+	Addr   string
+	Host   string
+	Domain string
+}
+
+// resolveTargets 解析出全部可尝试目标（按 MX 优先级排序）。
+//
+// 原版会逐个尝试 MX，全部失败才报「全部 MX 连接失败」；这里保持同一语义。
+func (d *Delivery) resolveTargets(ctx context.Context) ([]mxTarget, error) {
 	if d.RelayHostPort != "" {
-		return d.RelayHostPort, d.RelayHostPort, "", nil
+		return []mxTarget{{Addr: d.RelayHostPort, Host: d.RelayHostPort}}, nil
 	}
 	domain := d.MXDomain
 	if domain == "" && len(d.To) > 0 {
 		domain = domainOf(d.To[0])
 	}
 	if domain == "" {
-		return "", "", "", errors.New("无法确定收件域")
+		return nil, errors.New("无法确定收件域")
 	}
 	res := NewResolver(d.DNS).r
 	mxs, err := res.LookupMX(ctx, domain)
 	if err != nil {
-		return "", "", "", err
+		return nil, err
 	}
 	if len(mxs) == 0 {
-		return "", "", "", errors.New("全部 MX 连接失败：无 MX 记录")
+		return nil, errors.New("全部 MX 连接失败：无 MX 记录")
 	}
-	host := strings.TrimSuffix(mxs[0].Host, ".")
-	return net.JoinHostPort(host, "25"), host, domain, nil
+	out := make([]mxTarget, 0, len(mxs))
+	for _, m := range mxs {
+		h := strings.TrimSuffix(m.Host, ".")
+		if h == "" {
+			continue
+		}
+		out = append(out, mxTarget{Addr: net.JoinHostPort(h, "25"), Host: h, Domain: domain})
+	}
+	if len(out) == 0 {
+		return nil, errors.New("全部 MX 连接失败：无可用主机")
+	}
+	return out, nil
+}
+
+// Send 执行投递：按优先级逐个尝试 MX，连接/握手失败换下一条。
+func (d *Delivery) Send(ctx context.Context) Result {
+	targets, err := d.resolveTargets(ctx)
+	if err != nil {
+		return Result{Stage: StageDNS, Error: err.Error(), Retryable: true}
+	}
+	var last Result
+	for i, t := range targets {
+		r := d.sendTo(ctx, t)
+		r.MXTried = append(r.MXTried, t.Host)
+		if r.OK {
+			return r
+		}
+		switch r.Stage {
+		case StageConnect, StageTLS:
+			last = r
+			if i < len(targets)-1 {
+				continue
+			}
+		default:
+			return r
+		}
+	}
+	if len(targets) > 1 {
+		last.Error = fmt.Sprintf("全部 MX 连接失败（已试 %d 条：%s）", len(targets), strings.Join(last.MXTried, ", "))
+		last.Stage = StageConnect
+		last.Retryable = true
+	}
+	if last.Error == "" {
+		last.Error = "全部 MX 连接失败"
+		last.Stage, last.Retryable = StageConnect, true
+	}
+	return last
 }
 
 func (d *Delivery) sniName(fallback string) string {

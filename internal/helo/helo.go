@@ -14,18 +14,6 @@ import (
 	"github.com/emmanuelkatte-sys/xinanjiang-web-mailer/internal/config"
 )
 
-// realDomains 是“随机真域名”模式的种子池。
-//
-// 取自报告第 6 章描述的日本运营商与主流邮箱域的 MX 域族（公开 DNS 信息），
-// 用于 HELO 时呈现一个语法与解析都成立的域名。池可通过 helo_domains 表扩充。
-var realDomains = []string{
-	"docomo.ne.jp", "ezweb.ne.jp", "softbank.ne.jp", "i.softbank.jp",
-	"au.com", "kddi.com", "nifty.com", "biglobe.ne.jp", "so-net.ne.jp",
-	"ocn.ne.jp", "plala.or.jp", "yahoo.co.jp", "msn.com", "live.jp",
-	"excite.co.jp", "infoseek.jp", "goo.ne.jp", "mail.goo.ne.jp",
-	"rakuten.jp", "hotmail.co.jp", "outlook.jp", "icloud.com",
-}
-
 var textTLD = []string{"com", "net", "jp", "co.jp", "ne.jp", "or.jp", "io", "info", "biz"}
 
 // Generator 生成 HELO 域名。
@@ -79,9 +67,9 @@ func (g *Generator) Next() (string, error) {
 		g.next++
 		g.mu.Unlock()
 	default: // 随机真域名
-		all := make([]string, 0, len(realDomains)+len(g.pool))
+		all := make([]string, 0, len(evidenceDomains)+len(g.pool))
 		all = append(all, g.pool...)
-		all = append(all, realDomains...)
+		all = append(all, evidenceDomains...)
 		base = all[randInt(len(all))]
 	}
 	base = strings.Trim(base, " .")
@@ -121,7 +109,17 @@ func randInt(n int) int {
 
 // RealDomains 返回内置真域名种子副本，供界面展示与导入。
 func RealDomains() []string {
-	out := make([]string, len(realDomains))
-	copy(out, realDomains)
+	out := make([]string, len(evidenceDomains))
+	copy(out, evidenceDomains)
 	return out
 }
+
+// KnownMXHosts 返回样本内嵌的 MX 主机清单。
+func KnownMXHosts() []string {
+	out := make([]string, len(evidenceMXHosts))
+	copy(out, evidenceMXHosts)
+	return out
+}
+
+// DomainPoolSize 返回真域名池大小（界面展示用）。
+func DomainPoolSize() int { return len(evidenceDomains) }

@@ -186,18 +186,18 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 // handleMeta 返回枚举与静态常量，供前端渲染表单。
 func (s *Server) handleMeta(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{
-		"version":        s.Version,
-		"modes":          []string{"邮局", "特快"},
-		"helo_modes":     []string{"指定域名", "随机真域名", "随机文字域名", "文件域名"},
-		"tls_modes":      []string{"无", "SSL", "StartTLS", "自动"},
-		"encryptions":    []string{"无", "SSL", "StartTLS", "自动"},
-		"utls_profiles":  []string{"随机", "Chrome", "Firefox", "Safari", "Edge", "iOS", "Android_11_OkHttp", "Chrome_PQ", "Go"},
-		"states":         []string{"待发", "发送中", "成功", "失败", "不存在"},
-		"task_states":    []string{"空闲", "运行中", "已暂停", "已停止", "已完成", "失败"},
-		"probe_kinds":    []string{"caps", "jpcheck", "hostsfile", "quantumtest"},
-		"export_kinds":   []string{"ok", "fail", "nosuch", "pending", "errors"},
-		"header_bits":    headerBits(),
-		"vars_help":      varsHelp(),
+		"version":       s.Version,
+		"modes":         []string{"邮局", "特快"},
+		"helo_modes":    []string{"指定域名", "随机真域名", "随机文字域名", "文件域名"},
+		"tls_modes":     []string{"无", "SSL", "StartTLS", "自动"},
+		"encryptions":   []string{"无", "SSL", "StartTLS", "自动"},
+		"utls_profiles": []string{"随机", "Chrome", "Firefox", "Safari", "Edge", "iOS", "Android_11_OkHttp", "Chrome_PQ", "Go"},
+		"states":        []string{"待发", "发送中", "成功", "失败", "不存在"},
+		"task_states":   []string{"空闲", "运行中", "已暂停", "已停止", "已完成", "失败"},
+		"probe_kinds":   []string{"caps", "jpcheck", "hostsfile", "quantumtest"},
+		"export_kinds":  []string{"ok", "fail", "nosuch", "pending", "errors"},
+		"header_bits":   headerBits(),
+		"vars_help":     varsHelp(),
 	})
 }
 
@@ -336,25 +336,28 @@ func headerBits() []map[string]any {
 	return out
 }
 
-// varsHelp 返回模板变量提示（与报告表 14 对齐）。
+// varsHelp 返回模板变量提示（按族分组，共 116 个，见 docs/FEATURE-MATRIX.md 附录）。
 func varsHelp() []map[string]string {
-	pairs := [][2]string{
-		{"sender", "发件邮箱"}, {"sender_name", "发件名称"}, {"sender_name_b64", "发件名称Base64"},
-		{"from_name", "发件名称"}, {"from_name_b64", "发件名称Base64"}, {"sender_email", "发件邮箱"},
-		{"from_email", "发件邮箱"}, {"sender_domain", "发件域"}, {"from_domain", "发件域"},
-		{"sender_localpart", "发件本地部分"}, {"sender_user", "发件用户名"}, {"random_username", "随机用户名"},
-		{"to_email", "收件邮箱"}, {"to_name", "收件人名"}, {"to_domain", "收件域"}, {"reply_to", "回复地址"},
-		{"subject", "主题"}, {"subject_b64", "主题Base64"}, {"date", "当前日期"}, {"timestamp", "时间戳"},
-		{"helo", "HELO 域名"}, {"ehlo", "EHLO 域名"}, {"mx_domain", "MX 域"}, {"mx_host", "MX 主机"}, {"smtp_ip", "SMTP IP"},
-		{"random", "随机字符"}, {"random_id", "随机ID"}, {"random_uuid", "UUID"}, {"random_token", "随机令牌"},
-		{"random_hex", "随机hex"}, {"random_number", "随机数字"}, {"random_text", "随机文字"},
-		{"random_alnum", "随机字母数字"}, {"random_upper", "随机大写"}, {"random_upper_alnum", "随机大写字母数字"},
-		{"random_lower", "随机小写"}, {"random_lower_alnum", "随机小写字母数字"},
-		{"attachment", "附件"}, {"attachment_name", "附件名"},
+	groups := []struct {
+		family string
+		names  []string
+	}{
+		{"发件人", []string{"sender", "sender_name", "sender_name_b64", "from_name", "from_name_b64", "sender_email", "from_email", "sender_domain", "from_domain", "sender_localpart", "sender_user"}},
+		{"收件人", []string{"to_email", "to_name", "to_domain", "recipient_email", "recipient_name", "recipient_user", "recipient_localpart", "recipient_domain", "reply_to"}},
+		{"信封", []string{"envelope_from", "envelope_to", "return_path", "mail_from", "rcpt_to"}},
+		{"主题正文", []string{"subject", "subject_b64", "body", "text", "html", "content", "content_type", "content_transfer_encoding", "encoding", "charset", "boundary", "mime_boundary", "filename", "attachment", "attachment_name"}},
+		{"协议主机", []string{"helo", "ehlo", "hostname", "fqdn", "server_hostname", "mx_domain", "mx_host", "smtp_ip", "server_ip", "remote_ip", "local_ip", "ip"}},
+		{"标识", []string{"message_id", "msgid", "uuid", "guid", "random_uuid", "session_id", "request_id", "trace_id", "queue_id", "task_id", "id", "index", "sequence", "counter", "seq", "batch_id", "mail_id"}},
+		{"随机", []string{"random", "random_id", "random_token", "random_hex", "random_number", "number_random", "random_text", "random_alnum", "random_upper", "random_upper_alnum", "random_lower", "random_lower_alnum", "random_username", "username", "username_random"}},
+		{"人名", []string{"person_name", "random_name", "random_fullname", "first_name", "last_name"}},
+		{"时间", []string{"date", "time", "datetime", "timestamp", "unix_timestamp", "rfc_date", "rfc2822_date", "mail_date", "year", "yyyy", "month", "mm", "day", "dd", "hour", "minute", "second", "ss", "weekday", "timezone"}},
+		{"画像", []string{"threatscore", "threat_score", "city", "country", "company", "address", "phone"}},
 	}
-	out := make([]map[string]string, 0, len(pairs))
-	for _, p := range pairs {
-		out = append(out, map[string]string{"key": p[0], "label": p[1]})
+	var out []map[string]string
+	for _, g := range groups {
+		for _, n := range g.names {
+			out = append(out, map[string]string{"key": n, "label": g.family})
+		}
 	}
 	return out
 }

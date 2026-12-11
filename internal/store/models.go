@@ -103,6 +103,7 @@ type Template struct {
 	Charset          string       `json:"charset"`
 	TransferEncoding string       `json:"transfer_encoding"`
 	HeadersJSON      string       `json:"headers_json"`
+	HTMLAsBody       bool         `json:"html_as_body"`
 	CreatedAt        int64        `json:"created_at"`
 	UpdatedAt        int64        `json:"updated_at"`
 	Attachments      []Attachment `json:"attachments,omitempty"`
@@ -165,6 +166,7 @@ type TaskItem struct {
 	Seq       int    `json:"seq"`
 	Recipient string `json:"recipient"`
 	RcptName  string `json:"rcpt_name"`
+	Vars      map[string]string `json:"vars,omitempty"`
 	State     string `json:"state"`
 	Attempts  int    `json:"attempts"`
 	LastCode  int    `json:"last_code"`

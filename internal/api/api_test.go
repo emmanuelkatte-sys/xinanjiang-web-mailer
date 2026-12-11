@@ -407,7 +407,7 @@ func TestTaskRunEndToEnd(t *testing.T) {
 	env.mustJSON(t, "POST", "/api/templates", map[string]any{
 		"name": "端到端模板", "subject": "主题 {random_number}", "text_body": "你好 {to_email}",
 		"html_body": "<html><body><p>{to_name}</p></body></html>",
-		"charset": "UTF-8", "transfer_encoding": "base64", "headers": []any{},
+		"charset":   "UTF-8", "transfer_encoding": "base64", "headers": []any{},
 	}, 200, &tpl)
 
 	var task struct {
@@ -421,8 +421,8 @@ func TestTaskRunEndToEnd(t *testing.T) {
 
 	// 等待终态
 	var sum struct {
-		Task     store.Task     `json:"task"`
-		Counters store.Counters `json:"counters"`
+		Task     store.Task      `json:"task"`
+		Counters store.Counters  `json:"counters"`
 		Recent   []store.SendLog `json:"recent"`
 	}
 	deadline := time.Now().Add(25 * time.Second)

@@ -12,7 +12,7 @@ import (
 // ListTemplates 列出模板（含附件元信息）。
 func (d *DB) ListTemplates(ctx context.Context, userID int64) ([]Template, error) {
 	rows, err := d.sql.QueryContext(ctx, `
-		SELECT id, user_id, name, subject, text_body, html_body, charset, transfer_encoding, headers_json, created_at, updated_at
+		SELECT id, user_id, name, subject, text_body, html_body, charset, transfer_encoding, html_as_body, headers_json, created_at, updated_at
 		FROM templates WHERE user_id = ? ORDER BY id`, userID)
 	if err != nil {
 		return nil, err
@@ -43,15 +43,17 @@ type templateScanner interface{ Scan(dest ...any) error }
 
 func scanTemplate(r templateScanner) (Template, error) {
 	var t Template
+	var htmlAsBody int
 	err := r.Scan(&t.ID, &t.UserID, &t.Name, &t.Subject, &t.TextBody, &t.HTMLBody,
-		&t.Charset, &t.TransferEncoding, &t.HeadersJSON, &t.CreatedAt, &t.UpdatedAt)
+		&t.Charset, &t.TransferEncoding, &htmlAsBody, &t.HeadersJSON, &t.CreatedAt, &t.UpdatedAt)
+	t.HTMLAsBody = htmlAsBody != 0
 	return t, err
 }
 
 // GetTemplate 取单个模板。
 func (d *DB) GetTemplate(ctx context.Context, userID, id int64) (Template, error) {
 	row := d.sql.QueryRowContext(ctx, `
-		SELECT id, user_id, name, subject, text_body, html_body, charset, transfer_encoding, headers_json, created_at, updated_at
+		SELECT id, user_id, name, subject, text_body, html_body, charset, transfer_encoding, html_as_body, headers_json, created_at, updated_at
 		FROM templates WHERE user_id = ? AND id = ?`, userID, id)
 	t, err := scanTemplate(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -85,9 +87,9 @@ func (d *DB) SaveTemplate(ctx context.Context, t Template) (int64, error) {
 	now := d.Now().Unix()
 	if t.ID == 0 {
 		res, err := d.sql.ExecContext(ctx, `
-			INSERT INTO templates(user_id, name, subject, text_body, html_body, charset, transfer_encoding, headers_json, created_at, updated_at)
-			VALUES(?,?,?,?,?,?,?,?,?,?)`,
-			t.UserID, t.Name, t.Subject, t.TextBody, t.HTMLBody, t.Charset, t.TransferEncoding, t.HeadersJSON, now, now)
+			INSERT INTO templates(user_id, name, subject, text_body, html_body, charset, transfer_encoding, html_as_body, headers_json, created_at, updated_at)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+			t.UserID, t.Name, t.Subject, t.TextBody, t.HTMLBody, t.Charset, t.TransferEncoding, Int(t.HTMLAsBody), t.HeadersJSON, now, now)
 		if err != nil {
 			if strings.Contains(err.Error(), "UNIQUE") {
 				return 0, errors.New("同名模板已存在")
@@ -97,9 +99,9 @@ func (d *DB) SaveTemplate(ctx context.Context, t Template) (int64, error) {
 		return res.LastInsertId()
 	}
 	_, err := d.sql.ExecContext(ctx, `
-		UPDATE templates SET name=?, subject=?, text_body=?, html_body=?, charset=?, transfer_encoding=?, headers_json=?, updated_at=?
+		UPDATE templates SET name=?, subject=?, text_body=?, html_body=?, charset=?, transfer_encoding=?, html_as_body=?, headers_json=?, updated_at=?
 		WHERE id=? AND user_id=?`,
-		t.Name, t.Subject, t.TextBody, t.HTMLBody, t.Charset, t.TransferEncoding, t.HeadersJSON, now, t.ID, t.UserID)
+		t.Name, t.Subject, t.TextBody, t.HTMLBody, t.Charset, t.TransferEncoding, Int(t.HTMLAsBody), t.HeadersJSON, now, t.ID, t.UserID)
 	return t.ID, err
 }
 
