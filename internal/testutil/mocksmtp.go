@@ -20,6 +20,7 @@ type MockSMTP struct {
 	mu       sync.Mutex
 	received []string
 	closes   int
+	conns    int
 
 	// RejectAll 为真时对 RCPT 返回 550（模拟“地址不存在”）。
 	RejectAll bool
@@ -71,6 +72,13 @@ func (m *MockSMTP) Close() {
 	_ = m.ln.Close()
 }
 
+// Conns 返回累计接受的连接数（用于验证连接复用）。
+func (m *MockSMTP) Conns() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.conns
+}
+
 func (m *MockSMTP) serve() {
 	cert, err := deliver.GenerateSelfSigned("localhost")
 	if err != nil {
@@ -81,6 +89,9 @@ func (m *MockSMTP) serve() {
 		if err != nil {
 			return
 		}
+		m.mu.Lock()
+		m.conns++
+		m.mu.Unlock()
 		go m.handle(c, cert)
 	}
 }

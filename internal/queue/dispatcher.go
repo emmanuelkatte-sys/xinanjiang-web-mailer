@@ -205,8 +205,8 @@ func (d *Dispatcher) run(ctx context.Context, st *runState) {
 		defer feCancel()
 	}
 
-	// 账户池
-	var pool *accountPool
+	// 通道池（每账户长连接 + 每连接上限）
+	var pool *channelPool
 	if settings.Mode == config.ModePostOffice {
 		accounts, aerr := d.db.EnabledAccounts(ctx, task.UserID)
 		if aerr != nil {
@@ -220,7 +220,10 @@ func (d *Dispatcher) run(ctx context.Context, st *runState) {
 			d.publish(st, task, config.TaskFailed, "没有可用的 SMTP 邮局，请先导入并启用")
 			return
 		}
-		pool = newAccountPool(accounts, settings.PerAccountConcurrency)
+		pool = newChannelPool(accounts, settings.PerAccountConcurrency,
+			d.db.AccountSecret,
+			time.Duration(settings.ConnectTimeout)*time.Second,
+			settings.UTLSProfile, "")
 	}
 
 	// 对齐原版「重置本轮」：新任务开始时恢复上一轮被自动停用的账户。
@@ -239,6 +242,9 @@ func (d *Dispatcher) run(ctx context.Context, st *runState) {
 	successSinceBacktest := 0
 
 	batchCap := concurrency * 2
+	// 并发闸门：严格限制同时投递的封数（原版「并发线程数」语义）。
+	// 之前只用于批量预取，导致实际并行度 = batchCap。
+	sem := make(chan struct{}, concurrency)
 	runner := &runner{
 		d: d, st: st, task: task, settings: settings, tpl: tpl,
 		attachments: attachments, pool: pool, local: local, limiter: limiter,
@@ -269,6 +275,8 @@ func (d *Dispatcher) run(ctx context.Context, st *runState) {
 			wg.Add(1)
 			go func(it store.TaskItem) {
 				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
 				// 单封异常不得带崩整个进程：兜底记失败并继续。
 				defer func() {
 					if rec := recover(); rec != nil {
@@ -445,7 +453,7 @@ type runner struct {
 	settings    config.Settings
 	tpl         store.Template
 	attachments []store.Attachment
-	pool        *accountPool
+	pool        *channelPool
 	local       *LocalFrontend
 	limiter     *Limiter
 }
@@ -463,6 +471,7 @@ func (r *runner) process(ctx context.Context, item store.TaskItem) bool {
 	// 选通道
 	var (
 		account  *store.SMTPAccount
+		channel  *deliver.Channel
 		from     string
 		fromName string
 	)
@@ -471,12 +480,12 @@ func (r *runner) process(ctx context.Context, item store.TaskItem) bool {
 			r.finish(item, config.StateFail, 0, "没有可用的 SMTP 邮局", "", nil, start, store.SendLog{})
 			return false
 		}
-		acc, ok := r.pool.Acquire()
-		if !ok {
-			r.finish(item, config.StateFail, 0, "所有邮局均达到并发上限或已停用", "", nil, start, store.SendLog{})
+		acc, ch, ok := r.pool.Acquire(ctx)
+		if !ok || ch == nil {
+			r.finish(item, config.StateFail, 0, "所有邮局均不可用（并发已满或连接失败）", "", nil, start, store.SendLog{})
 			return false
 		}
-		defer r.pool.Release(acc.ID)
+		channel = ch
 		account = &acc
 		from = firstNonEmpty(acc.FromEmail, acc.Username)
 		if r.settings.SenderEmailFixed && r.settings.SenderEmail != "" {
@@ -593,23 +602,8 @@ func (r *runner) process(ctx context.Context, item store.TaskItem) bool {
 			r.finish(item, config.StateFail, 0, "邮局不可用", msgID, nil, start, logEntry)
 			return false
 		}
-		secret, serr := r.d.db.AccountSecret(ctx, account.ID)
-		if serr != nil {
-			r.finish(item, config.StateFail, 0, "读取邮局密码失败", msgID, accountID(account), start, logEntry)
-			return false
-		}
-		d := &deliver.Delivery{
-			From:          from,
-			To:            []string{rcpt},
-			Message:       built,
-			RelayHostPort: account.Addr(),
-			RelayAuth:     &deliver.Auth{Username: account.Username, Password: secret},
-			TLSMode:       account.Encryption,
-			Profile:       r.settings.UTLSProfile,
-			Timeout:       time.Duration(r.settings.ConnectTimeout) * time.Second,
-			Insecure:      true,
-		}
-		res := d.Send(ctx)
+		res := channel.Deliver(from, []string{rcpt}, built)
+		defer func(ok bool) { r.pool.Release(account.ID, channel, ok) }(res.OK)
 		ok, code, errText = res.OK, res.Code, res.Error
 		retryable, noSuch = res.Retryable, res.NoSuchUser
 		stage, mxHost, smtpIP = res.Stage, account.Addr(), res.SMTPIP
@@ -737,73 +731,197 @@ func (r *runner) backtest(ctx context.Context, item store.TaskItem) {
 			}
 		}
 	} else if r.pool != nil {
-		acc, ok := r.pool.Acquire()
-		if !ok {
+		acc, ch, ok := r.pool.Acquire(ctx)
+		if !ok || ch == nil {
 			log.Error = "无可用邮局"
 			_ = r.d.db.InsertBacktestLog(ctx, log)
 			return
 		}
-		defer r.pool.Release(acc.ID)
-		secret, _ := r.d.db.AccountSecret(ctx, acc.ID)
-		d := &deliver.Delivery{
-			From: from, To: []string{to}, Message: built,
-			RelayHostPort: acc.Addr(),
-			RelayAuth:     &deliver.Auth{Username: acc.Username, Password: secret},
-			TLSMode:       acc.Encryption,
-			Profile:       r.settings.UTLSProfile,
-			Timeout:       time.Duration(r.settings.ConnectTimeout) * time.Second,
-			Insecure:      true,
-		}
-		res := d.Send(ctx)
+		res := ch.Deliver(from, []string{to}, built)
+		r.pool.Release(acc.ID, ch, res.OK)
 		log.OK, log.Code, log.Error = res.OK, res.Code, res.Error
 	}
 	_ = r.d.db.InsertBacktestLog(ctx, log)
 }
 
-// ── 账户池 ──
+// ── 通道池（对齐原版 Core.通道池 / 账户池）──
 
-type accountPool struct {
-	mu    sync.Mutex
-	items []store.SMTPAccount
-	inUse map[int64]int
-	limit int
-	rr    int
+// relayChannel 是一个账户下的一条可复用发件通道。
+type relayChannel struct {
+	acc  store.SMTPAccount
+	ch   *deliver.Channel
+	busy bool
 }
 
-func newAccountPool(items []store.SMTPAccount, perAccount int) *accountPool {
+// channelPool 为每个邮局账户维持至多 perAccount 条通道，
+// 通道在「每连接上限」内复用，达上限或失败后重建。
+type channelPool struct {
+	mu       sync.Mutex
+	accounts []store.SMTPAccount
+	slots    map[int64][]*relayChannel
+	limit    int
+	perConn  int
+	rr       int
+
+	secretFn func(ctx context.Context, accountID int64) (string, error)
+	timeout  time.Duration
+	profile  string
+	proxy    string
+}
+
+func newChannelPool(accounts []store.SMTPAccount, perAccount int, secretFn func(context.Context, int64) (string, error), timeout time.Duration, profile, proxy string) *channelPool {
 	if perAccount <= 0 {
 		perAccount = 1
 	}
-	return &accountPool{items: items, inUse: map[int64]int{}, limit: perAccount}
+	return &channelPool{
+		accounts: accounts,
+		slots:    map[int64][]*relayChannel{},
+		limit:    perAccount,
+		secretFn: secretFn,
+		timeout:  timeout,
+		profile:  profile,
+		proxy:    proxy,
+	}
 }
 
-// Acquire 取一个未达并发上限的账户（轮询）。
-func (p *accountPool) Acquire() (store.SMTPAccount, bool) {
+// Acquire 借出一条可用通道；必要时新建。返回 false 表示所有账户都不可用。
+func (p *channelPool) Acquire(ctx context.Context) (store.SMTPAccount, *deliver.Channel, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	n := len(p.items)
+	n := len(p.accounts)
 	if n == 0 {
-		return store.SMTPAccount{}, false
+		return store.SMTPAccount{}, nil, false
 	}
 	for i := 0; i < n; i++ {
-		idx := (p.rr + i) % n
-		acc := p.items[idx]
-		if p.inUse[acc.ID] < p.limit {
-			p.inUse[acc.ID]++
-			p.rr = (idx + 1) % n
-			return acc, true
+		acc := p.accounts[(p.rr+i)%n]
+		list := p.slots[acc.ID]
+		// 先找空闲且可复用的槽
+		for _, slot := range list {
+			if slot.busy {
+				continue
+			}
+			if slot.ch != nil && slot.ch.Usable() {
+				slot.busy = true
+				p.rr = (p.rr + i + 1) % n
+				return acc, slot.ch, true
+			}
+			if slot.ch != nil {
+				slot.ch.Close()
+				slot.ch = nil
+			}
 		}
+		// 找空槽（未满）或新建槽
+		var slot *relayChannel
+		for _, sl := range list {
+			if !sl.busy && sl.ch == nil {
+				slot = sl
+				break
+			}
+		}
+		if slot == nil {
+			if len(list) >= p.limit {
+				continue
+			}
+			slot = &relayChannel{acc: acc}
+			p.slots[acc.ID] = append(p.slots[acc.ID], slot)
+		}
+		ch, ok := p.openLocked(ctx, acc)
+		if !ok {
+			// 该账户本轮不可用，试下一个
+			p.slots[acc.ID] = removeSlot(p.slots[acc.ID], slot)
+			continue
+		}
+		slot.ch = ch
+		slot.busy = true
+		p.rr = (p.rr + i + 1) % n
+		return acc, ch, true
 	}
-	return store.SMTPAccount{}, false
+	return store.SMTPAccount{}, nil, false
 }
 
-// Release 归还。
-func (p *accountPool) Release(id int64) {
+// openLocked 建立一条通道（调用方需持锁；网络耗时在锁内，简化实现换取一致性）。
+func (p *channelPool) openLocked(ctx context.Context, acc store.SMTPAccount) (*deliver.Channel, bool) {
+	secret := ""
+	if p.secretFn != nil {
+		s, err := p.secretFn(ctx, acc.ID)
+		if err != nil {
+			return nil, false
+		}
+		secret = s
+	}
+	var auth *deliver.Auth
+	if acc.Username != "" && secret != "" {
+		auth = &deliver.Auth{Username: acc.Username, Password: secret}
+	}
+	ch, res := deliver.OpenChannel(ctx, deliver.ChannelOptions{
+		HostPort: acc.Addr(),
+		Auth:     auth,
+		TLSMode:  acc.Encryption,
+		Profile:  p.profile,
+		Proxy:    p.proxy,
+		Timeout:  p.timeout,
+		Hello:    "localhost",
+		// 每连接上限按账户配置（原版 SMTP账户.每连接上限），0 表示不限。
+		PerConn: acc.PerConnLimit,
+		Label:   acc.Name,
+	})
+	if ch == nil {
+		_ = res
+		return nil, false
+	}
+	return ch, true
+}
+
+// Release 归还通道：可复用则保留，否则关闭。
+func (p *channelPool) Release(accountID int64, ch *deliver.Channel, ok bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.inUse[id] > 0 {
-		p.inUse[id]--
+	list := p.slots[accountID]
+	for _, slot := range list {
+		if slot.ch != ch {
+			continue
+		}
+		slot.busy = false
+		if ok && ch != nil && ch.Usable() {
+			if err := ch.Reset(); err != nil {
+				ch.Close()
+				slot.ch = nil
+			}
+			return
+		}
+		if ch != nil {
+			ch.Close()
+		}
+		slot.ch = nil
+		return
 	}
+	if ch != nil {
+		ch.Close()
+	}
+}
+
+// Close 关闭全部通道。
+func (p *channelPool) Close() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, list := range p.slots {
+		for _, slot := range list {
+			if slot.ch != nil {
+				slot.ch.Close()
+				slot.ch = nil
+			}
+		}
+	}
+}
+
+func removeSlot(list []*relayChannel, target *relayChannel) []*relayChannel {
+	out := list[:0]
+	for _, s := range list {
+		if s != target {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // ── 小工具 ──

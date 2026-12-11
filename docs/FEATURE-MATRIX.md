@@ -304,21 +304,27 @@ runSelfTest / startMockSMTP / dash
 | 名字池 | 数百 | ✅ 英文男名 70 / 英文女名 50 / 英文姓 97 / 日名 60 / 日姓 39（`internal/vars/names_gen.go`） |
 | Message-ID / MIME 边界 | 预生成并可用于变量 | ✅ `deliver.NewMessageID` / `deliver.NewBoundary`，变量 `{message_id}` `{boundary}` 与实际报文一致 |
 
-### 批次 2 待做（P1 规避细节）
+### 批次 2（已完成）— P1 规避细节
 
-- DKIM 随机头子集（`随机头子集`）
-- Date 抖动（`GetJitteredDate`）
-- HTML 实体变体（`实体变体` / `EntityPattern`）
-- 随机 X-Mailer 值（`生成XMailer`）
-- 量子 TLS 协商失败降级
-- TLS session 注入（`injectSession`）
+| 项 | 现状 |
+| --- | --- |
+| DKIM 随机头子集 | ✅ `Signer.RandomSubset`，打乱后保留约 80%，From 必留；引擎默认开启 |
+| Date 抖动 | ✅ `deliver.JitteredDate`（向过去 0~180 分钟 + 秒抖动） |
+| HTML 实体变体 | ✅ 文本节点按概率输出 `&#xNN;`，渲染不变 |
+| 随机 X-Mailer | ✅ `RandomXMailer()`，未禁用时写入；位图 bit0 仍可禁用 |
+| 量子 TLS 降级重试 | ⏳ 待做（需在引擎里记录协商结果并换 profile 重试） |
+| TLS session 注入 | ⏳ 待做（`injectSession`，uTLS session ticket 复用） |
 
-### 批次 3 待做（P2 吞吐）
+### 批次 3（已完成大半）— P2 吞吐与稳定性
 
-- 通道池连接复用 + `每连接上限` 生效
-- 特快连接池（按 HELO+目标域复用）
-- 本轮停用 / 重置本轮
-- CPU% / 内存 / 阶段耗时
+| 项 | 现状 |
+| --- | --- |
+| 通道池连接复用 | ✅ `deliver.Channel` + `channelPool`：每账户长连接，EHLO/AUTH 只做一次，每封仅 MAIL/RCPT/DATA + RSET |
+| 每连接上限生效 | ✅ 取账户 `per_conn_limit`，达上限主动重连（`TestChannelReuseAndPerConnLimit` 断言连接数） |
+| 本轮停用 / 重置本轮 | ✅ `round_disabled` / `round_sent` + 任务开始时 `ResetRound` |
+| CPU% / 内存 / 阶段耗时 | ✅ `internal/monitor` + `/api/monitor` + SSE `last_ms` |
+| 并发闸门 | ✅ 修复：`concurrency` 之前只用于预取，实际并行度是 2×；现用信号量严格限制 |
+| 特快连接池（HELO+目标域复用） | ⏳ 待做（需给引擎协议加会话标识） |
 
 ### 批次 4 待做（P3 界面）
 

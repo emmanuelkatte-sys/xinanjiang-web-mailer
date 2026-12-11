@@ -467,3 +467,55 @@ func TestRecipientVarsAndHTMLBody(t *testing.T) {
 		}
 	}
 }
+
+// TestChannelReuseAndPerConnLimit 对齐原版通道池语义：
+// 未设每连接上限时多封复用同一条连接；设了上限则按上限重连。
+func TestChannelReuseAndPerConnLimit(t *testing.T) {
+	run := func(perConn int, wantConns int, name string) {
+		t.Helper()
+		mock, err := testutil.StartMockSMTP()
+		if err != nil {
+			t.Fatalf("mock: %v", err)
+		}
+		defer mock.Close()
+
+		db := newDB(t)
+		ctx := context.Background()
+		settings := config.Default()
+		settings.Mode = config.ModePostOffice
+		settings.Concurrency = 1
+		settings.IntervalMS = 0
+		settings.Retries = 0
+		settings.SenderEmailFixed = true
+		settings.SenderEmail = "sender@example.com"
+
+		uid, taskID := setupTask(t, db, settings)
+		if _, err := db.SaveAccount(ctx, store.SMTPAccount{
+			UserID: uid, Name: name, Host: mock.Host(), Port: mock.Port(),
+			Encryption: config.TLSDisabled, Enabled: true, FromEmail: "sender@example.com",
+			PerConnLimit: perConn,
+		}); err != nil {
+			t.Fatalf("SaveAccount: %v", err)
+		}
+
+		disp := queue.New(db, queue.NewHub())
+		t.Cleanup(disp.Shutdown)
+		if err := disp.Start(taskID); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		waitDone(t, db, disp, taskID, 20*time.Second)
+
+		counters, _ := db.RecomputeCounters(ctx, taskID)
+		if counters.OK != 2 {
+			t.Fatalf("%s：期望 2 封成功，实际 %+v", name, counters)
+		}
+		if got := mock.Conns(); got != wantConns {
+			t.Fatalf("%s：期望建 %d 条连接，实际 %d", name, wantConns, got)
+		}
+	}
+
+	// 不限每连接上限 → 2 封复用 1 条连接
+	run(0, 1, "reuse")
+	// 每连接 1 封 → 2 封需 2 条连接
+	run(1, 2, "perconn1")
+}
