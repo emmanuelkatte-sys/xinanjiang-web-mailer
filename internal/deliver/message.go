@@ -64,10 +64,8 @@ func (m *Message) Build() ([]byte, error) {
 	} else {
 		charset = "UTF-8"
 	}
-	enc := strings.ToLower(m.Encoding)
-	if enc == "" {
-		enc = "base64"
-	}
+	// 模板留空表示「不指定」，交给 ResolveTransfer 判定为 Default（对齐原版）。
+	enc := strings.ToLower(strings.TrimSpace(m.Encoding))
 	now := m.Date
 	if now.IsZero() {
 		now = time.Now()
@@ -82,7 +80,7 @@ func (m *Message) Build() ([]byte, error) {
 		msgID = NewMessageID(domain)
 	}
 
-	body, contentType, err := m.buildBodyWithAttachments(charset, enc)
+	body, contentType, topTransfer, err := m.buildBodyWithAttachments(charset, enc)
 	if err != nil {
 		return nil, err
 	}
@@ -98,8 +96,11 @@ func (m *Message) Build() ([]byte, error) {
 	hs = append(hs, header.H("Message-ID", msgID))
 	hs = append(hs, header.H("MIME-Version", "1.0"))
 	hs = append(hs, header.H("Content-Type", contentType))
+	// 顶层（非 multipart）写 Content-Transfer-Encoding；Default 时按原版不写该头。
 	if !strings.HasPrefix(strings.ToLower(contentType), "multipart/") {
-		hs = append(hs, header.H("Content-Transfer-Encoding", transferName(enc)))
+		if v := topTransfer.Header(); v != "" {
+			hs = append(hs, header.H("Content-Transfer-Encoding", v))
+		}
 	}
 	for _, h := range m.Extra {
 		name := strings.TrimSpace(h.Name)
@@ -124,11 +125,35 @@ func (m *Message) Build() ([]byte, error) {
 }
 
 // buildBody 生成正文与 Content-Type。
-func (m *Message) buildBody(charset, enc string) (body, contentType string, err error) {
+// buildBody 生成正文与 Content-Type，并返回顶层使用的传输编码。
+//
+// 对齐原版：纯文本与 HTML 分别按 SMTP服务.取传输编码(value, isHtml) 判定，
+// 因此同一封信里两部分可能用不同的 Content-Transfer-Encoding。
+func (m *Message) buildBody(charsetName, encValue string) (body, contentType string, top charsetpkg.Transfer, err error) {
 	text := m.Text
 	html := m.HTML
 	if m.Perturb && html != "" {
 		html = PerturbHTML(html)
+	}
+	// Default（模板留空）：对齐 MimeKit 的自动选择——纯 ASCII 直出且不写头，
+	// 含非 ASCII 则用 base64 并声明，避免 8bit 直出中文被对端拒收。
+	settle := func(t charsetpkg.Transfer, content string) charsetpkg.Transfer {
+		if t != charsetpkg.TransferDefault {
+			return t
+		}
+		if isASCII(content) {
+			return charsetpkg.TransferDefault
+		}
+		return charsetpkg.TransferBase64
+	}
+	textT := settle(charsetpkg.ResolveTransfer(encValue, false), text)
+	htmlT := settle(charsetpkg.ResolveTransfer(encValue, true), html)
+
+	partCTE := func(t charsetpkg.Transfer) string {
+		if v := t.Header(); v != "" {
+			return "Content-Transfer-Encoding: " + v + "\r\n"
+		}
+		return ""
 	}
 
 	switch {
@@ -136,41 +161,43 @@ func (m *Message) buildBody(charset, enc string) (body, contentType string, err 
 		boundary := m.nextBoundary()
 		var b strings.Builder
 		fmt.Fprintf(&b, "This is a multi-part message in MIME format.\r\n\r\n--%s\r\n", boundary)
-		b.WriteString("Content-Type: text/plain; charset=" + charset + "\r\n")
-		b.WriteString("Content-Transfer-Encoding: " + transferName(enc) + "\r\n\r\n")
-		b.WriteString(encodeBody(text, enc, charset))
+		b.WriteString("Content-Type: text/plain; charset=" + charsetName + "\r\n")
+		b.WriteString(partCTE(textT) + "\r\n")
+		b.WriteString(encodeBody(text, textT, charsetName))
 		fmt.Fprintf(&b, "\r\n--%s\r\n", boundary)
-		b.WriteString("Content-Type: text/html; charset=" + charset + "\r\n")
-		b.WriteString("Content-Transfer-Encoding: " + transferName(enc) + "\r\n\r\n")
-		b.WriteString(encodeBody(html, enc, charset))
+		b.WriteString("Content-Type: text/html; charset=" + charsetName + "\r\n")
+		b.WriteString(partCTE(htmlT) + "\r\n")
+		b.WriteString(encodeBody(html, htmlT, charsetName))
 		fmt.Fprintf(&b, "\r\n--%s--\r\n", boundary)
-		return b.String(), `multipart/alternative; boundary="` + boundary + `"`, nil
+		return b.String(), `multipart/alternative; boundary="` + boundary + `"`, charsetpkg.TransferDefault, nil
 
 	case html != "":
-		body = encodeBody(html, enc, charset) + "\r\n"
-		return body, "text/html; charset=" + charset, nil
+		body = encodeBody(html, htmlT, charsetName) + "\r\n"
+		return body, "text/html; charset=" + charsetName, htmlT, nil
 
 	default:
-		body = encodeBody(text, enc, charset) + "\r\n"
-		return body, "text/plain; charset=" + charset, nil
+		body = encodeBody(text, textT, charsetName) + "\r\n"
+		return body, "text/plain; charset=" + charsetName, textT, nil
 	}
 }
 
 // buildBodyWithAttachments 在正文之外附加 multipart/mixed 外壳。
-func (m *Message) buildBodyWithAttachments(charset, enc string) (string, string, error) {
+func (m *Message) buildBodyWithAttachments(charsetName, encValue string) (string, string, charsetpkg.Transfer, error) {
 	if len(m.Attachments) == 0 {
-		return m.buildBody(charset, enc)
+		return m.buildBody(charsetName, encValue)
 	}
-	innerBody, innerCT, err := m.buildBody(charset, enc)
+	innerBody, innerCT, top, err := m.buildBody(charsetName, encValue)
 	if err != nil {
-		return "", "", err
+		return "", "", charsetpkg.TransferDefault, err
 	}
 	boundary := m.nextBoundary()
 	var b strings.Builder
 	fmt.Fprintf(&b, "This is a multi-part message in MIME format.\r\n\r\n--%s\r\n", boundary)
 	b.WriteString("Content-Type: " + innerCT + "\r\n")
 	if !strings.HasPrefix(strings.ToLower(innerCT), "multipart/") {
-		b.WriteString("Content-Transfer-Encoding: " + transferName(enc) + "\r\n")
+		if v := top.Header(); v != "" {
+			b.WriteString("Content-Transfer-Encoding: " + v + "\r\n")
+		}
 	}
 	b.WriteString("\r\n")
 	b.WriteString(innerBody)
@@ -186,7 +213,8 @@ func (m *Message) buildBodyWithAttachments(charset, enc string) (string, string,
 		b.WriteString(base64Lines(a.Data))
 	}
 	fmt.Fprintf(&b, "\r\n--%s--\r\n", boundary)
-	return b.String(), `multipart/mixed; boundary="` + boundary + `"`, nil
+	// 附件部分固定 base64（对齐原版 构建附件）。
+	return b.String(), `multipart/mixed; boundary="` + boundary + `"`, charsetpkg.TransferDefault, nil
 }
 
 // ── 编码辅助 ──
@@ -202,22 +230,23 @@ func transferName(enc string) string {
 	}
 }
 
-// encodeBody 按目标字符集转码后再做传输编码（对齐原版 取传输编码 + 构建邮件）。
-func encodeBody(s, enc, csName string) string {
+// encodeBody 按目标字符集转码后再做传输编码。
+func encodeBody(s string, t charsetpkg.Transfer, csName string) string {
 	raw, _, err := charsetpkg.Encode(s, csName)
 	if err != nil {
 		raw = []byte(s)
 	}
-	switch transferName(enc) {
-	case "base64":
+	switch t {
+	case charsetpkg.TransferBase64:
 		return base64Lines(raw)
-	case "quoted-printable":
+	case charsetpkg.TransferQP:
 		var buf bytes.Buffer
 		w := quotedprintable.NewWriter(&buf)
 		_, _ = w.Write(raw)
 		_ = w.Close()
 		return strings.ReplaceAll(buf.String(), "\n", "\r\n")
 	default:
+		// 7bit / 8bit / binary / Default：直出目标字符集字节
 		return dkim.NormalizeCRLF(string(raw))
 	}
 }

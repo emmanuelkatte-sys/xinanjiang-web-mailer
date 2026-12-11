@@ -513,8 +513,18 @@ func TestTemplateValidationAndEncoding(t *testing.T) {
 		Encodings []string `json:"transfer_encodings"`
 	}
 	env.mustJSON(t, "GET", "/api/meta", nil, 200, &meta)
-	if len(meta.Charsets) < 8 || len(meta.Encodings) != 3 {
+	if len(meta.Charsets) < 8 || len(meta.Encodings) < 4 {
 		t.Fatalf("meta 未暴露字符集/传输编码：%d %d", len(meta.Charsets), len(meta.Encodings))
+	}
+	// 传输编码必须包含原版支持的「随机」
+	found := false
+	for _, e := range meta.Encodings {
+		if e == "随机" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("meta 传输编码缺少「随机」：%v", meta.Encodings)
 	}
 }
 

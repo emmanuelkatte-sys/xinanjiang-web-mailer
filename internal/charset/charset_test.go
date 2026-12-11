@@ -68,11 +68,17 @@ func TestDetect(t *testing.T) {
 	}
 }
 
-func TestTransferEncoding(t *testing.T) {
-	if TransferEncoding("BASE64") != "base64" || TransferEncoding("qp") != "quoted-printable" {
-		t.Fatal("传输编码规范化失败")
+func TestTransferHeader(t *testing.T) {
+	if TransferBase64.Header() != "base64" || TransferQP.Header() != "quoted-printable" {
+		t.Fatal("传输编码头值错误")
 	}
-	if TransferEncoding("whatever") != "8bit" {
-		t.Fatal("未知值应回退 8bit")
+	if TransferDefault.Header() != "" {
+		t.Fatal("Default 不应有头值")
+	}
+	if !IsSupportedTransfer("随机") || !IsSupportedTransfer("random") || !IsSupportedTransfer("7bit") {
+		t.Fatal("随机/7bit 应受支持")
+	}
+	if IsSupportedTransfer("uuencode") {
+		t.Fatal("未知值不应受支持")
 	}
 }

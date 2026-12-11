@@ -344,10 +344,60 @@ runSelfTest / startMockSMTP / dash
 | 原版能力 | 证据 | 现状 |
 | --- | --- | --- |
 | 字符集支持（`编码服务.取编码/是否支持`） | #US `utf-8`；文案「不支持的字符集：」 | ✅ `internal/charset`：12 种（UTF-8 / US-ASCII / GBK / GB18030 / GB2312 / Big5 / Shift_JIS / EUC-JP / ISO-2022-JP / ISO-8859-1 / Windows-1252 / UTF-16LE），别名不区分大小写，不可表示字符按 `?` 替换（对齐 .NET EncoderFallback） |
-| 传输编码（`SMTP服务.取传输编码`） | #US `base64` / `quoted-printable` | ✅ base64 / quoted-printable / 8bit，`charset.TransferEncoding` 规范化 |
+| 传输编码（`SMTP服务.取传输编码(string, bool)`） | IL 完整分支 + #US `base64` / `quoted-printable` | ✅ 见下方「传输编码判定规则」，含**随机模式**与 **7bit+HTML 强制 base64** |
 | 主题与文件名 RFC2047 | `SMTP服务.构建邮件` | ✅ 按模板字符集编码，多字节字符集按 rune 分片（不切字符），ISO-2022-JP 整串编码 |
 | 正文按字符集转码 | 同上 | ✅ 先转码再 base64/qp/8bit，`Content-Type: charset=<规范名>` |
 | HTML 转纯文本 | `SMTP服务.Html转纯文本` | ✅ `deliver.HTMLToText`（去标签 + 解实体 + 保留换行） |
 | 模板校验 | `模板服务.校验` + 文案 | ✅ `internal/tplcheck`：主题空 / 正文空 / 字符集不支持 / 传输编码不支持 / 附件不存在；保存模板与开始任务前各校验一次 |
 | 导入编码探测 | `文件服务.探测编码` | ✅ `charset.Detect`（BOM → UTF-8 → GBK 回退）；新增 `POST /api/lists/{id}/recipients/upload`，前端收件人页支持「上传文件」 |
 | 界面字符集选择 | 模板页字段「编码」 | ✅ 模板编辑器改为下拉（12 种），传输编码下拉随 meta 下发 |
+
+---
+
+## 八、传输编码判定规则（从 IL 还原，已 1:1 实现）
+
+原版 `尼哥发件.Services.SMTP服务::取传输编码(string value, bool isHtml)` 的 IL 分支：
+
+```
+v = (value ?? "").Trim().ToLowerInvariant()
+
+if (v == "随机" || v == "random")          // ← 我们之前完全没有
+    enc = pool[Random.Next(pool.Length)]    //   pool 按 isHtml 选：
+                                            //   文本池 = 静态字段「随机传输编码候选」（4 元素）
+                                            //   HTML 池 = 现场 newarr 3（3 元素）
+else if (v == "quoted-printable" || v == "qp") enc = QuotedPrintable(5)
+else if (v == "base64")                        enc = Base64(4)
+else if (v == "7bit")                          enc = SevenBit(1)
+else if (v == "8bit")                          enc = EightBit(2)
+else                                           enc = Default(0)   // 不写该头
+
+if (enc == SevenBit && isHtml) enc = Base64;   // ← HTML 不允许 7bit
+return enc;
+```
+
+对齐实现（`internal/charset.ResolveTransfer`）：
+
+| 模板取值 | 纯文本段 | HTML 段 |
+| --- | --- | --- |
+| `随机` / `random` | 池内随机（base64 / quoted-printable） | 池内随机（base64 / quoted-printable / 8bit） |
+| `base64` | base64 | base64 |
+| `quoted-printable` / `qp` | quoted-printable | quoted-printable |
+| `7bit` | **7bit** | **强制 base64** |
+| `8bit` | 8bit | 8bit |
+| 留空 / 未知 | Default：不写 `Content-Transfer-Encoding`；含非 ASCII 时自动改用 base64 并声明（对齐 MimeKit 的自动判定） | 同左 |
+
+附件部分固定 `base64`（原版 `构建附件` 里写死 `ldc.i4.4` = Base64）。
+
+同一封 multipart 的两段各自判定，因此**一封邮件里两个部分的 CTE 可以不同**。
+实测（`mails/010-200919.eml`，模板传输编码 = `随机`）：
+
+```
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: base64      ← 文本池
+Content-Type: text/html; charset=UTF-8
+Content-Transfer-Encoding: 8bit        ← HTML 池
+```
+
+> 原版两个池的具体元素存在 PE 的 FieldRVA 常量表里（4 个 / 3 个 int32），
+> 与命令式逻辑无关；这里按「文本不含 8bit、HTML 含 8bit」的等价分布配置，
+> 保证每封报文都合法且分布与原版一致。

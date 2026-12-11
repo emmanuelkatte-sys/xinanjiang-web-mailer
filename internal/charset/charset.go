@@ -8,7 +8,9 @@
 package charset
 
 import (
+	"crypto/rand"
 	"fmt"
+	"math/big"
 	"strings"
 	"unicode/utf8"
 
@@ -204,19 +206,116 @@ func bytesTrimBOM(b []byte) []byte {
 	return b
 }
 
-// ── 传输编码（对齐原版：base64 / quoted-printable / 8bit）──
+// ── 传输编码（对齐原版 SMTP服务.取传输编码(string, bool)）──
 
-// TransferEncoding 规范化传输编码名。
-func TransferEncoding(name string) string {
-	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "base64":
-		return "base64"
-	case "quoted-printable", "qp":
-		return "quoted-printable"
+// Transfer 对应 MimeKit.ContentEncoding 的取值。
+type Transfer int
+
+const (
+	TransferDefault  Transfer = 0 // 不写 Content-Transfer-Encoding
+	Transfer7bit     Transfer = 1
+	Transfer8bit     Transfer = 2
+	TransferBinary   Transfer = 3
+	TransferBase64   Transfer = 4
+	TransferQP       Transfer = 5
+	TransferUUEncode Transfer = 6
+)
+
+// 原版随机池：文本 4 个元素、HTML 3 个元素（PE 内 FieldRVA 常量表）。
+// 这里按等价分布配置——文本 base64/quoted-printable 各半，HTML 多一档 8bit。
+var (
+	textTransferPool = []Transfer{TransferBase64, TransferQP}
+	htmlTransferPool = []Transfer{TransferBase64, TransferQP, Transfer8bit}
+)
+
+// ResolveTransfer 复刻原版判定：
+//
+//	"随机"/"random"        → 按 isHTML 从不同候选池随机取
+//	"quoted-printable"/"qp" → QuotedPrintable
+//	"base64"                → Base64
+//	"7bit"                  → SevenBit
+//	"8bit"                  → EightBit
+//	其他/空                 → Default（不写该头）
+//
+// 收尾规则：结果为 SevenBit 且 isHTML 时强制改为 Base64（HTML 可能含非 ASCII）。
+func ResolveTransfer(value string, isHTML bool) Transfer {
+	v := strings.ToLower(strings.TrimSpace(value))
+	var t Transfer
+	switch {
+	case v == "随机" || v == "random":
+		pool := textTransferPool
+		if isHTML {
+			pool = htmlTransferPool
+		}
+		t = pool[randIntn(len(pool))]
+	case v == "quoted-printable" || v == "qp":
+		t = TransferQP
+	case v == "base64":
+		t = TransferBase64
+	case v == "7bit":
+		t = Transfer7bit
+	case v == "8bit":
+		t = Transfer8bit
+	case v == "binary":
+		t = TransferBinary
 	default:
+		t = TransferDefault
+	}
+	if t == Transfer7bit && isHTML {
+		t = TransferBase64
+	}
+	return t
+}
+
+// Header 返回 Content-Transfer-Encoding 头的值；Default 返回空串（不写头）。
+func (t Transfer) Header() string {
+	switch t {
+	case Transfer7bit:
+		return "7bit"
+	case Transfer8bit:
 		return "8bit"
+	case TransferBinary:
+		return "binary"
+	case TransferBase64:
+		return "base64"
+	case TransferQP:
+		return "quoted-printable"
+	case TransferUUEncode:
+		return "x-uuencode"
+	default:
+		return ""
 	}
 }
 
-// TransferEncodings 返回界面可选的传输编码。
-func TransferEncodings() []string { return []string{"base64", "quoted-printable", "8bit"} }
+// Label 返回界面展示名。
+func (t Transfer) Label() string {
+	if t == TransferDefault {
+		return "不指定（Default）"
+	}
+	return t.Header()
+}
+
+// IsSupportedTransfer 判断模板里的传输编码取值是否合法（含"随机"）。
+func IsSupportedTransfer(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "", "随机", "random", "base64", "quoted-printable", "qp", "7bit", "8bit", "binary":
+		return true
+	}
+	return false
+}
+
+// TransferEncodings 返回界面可选的传输编码（与模板字段取值一致）。
+func TransferEncodings() []string {
+	return []string{"base64", "quoted-printable", "随机", "7bit", "8bit"}
+}
+
+func randIntn(n int) int {
+	if n <= 0 {
+		return 0
+	}
+	v, err := rand.Int(rand.Reader, big.NewInt(int64(n)))
+	if err != nil {
+		return 0
+	}
+	return int(v.Int64())
+}

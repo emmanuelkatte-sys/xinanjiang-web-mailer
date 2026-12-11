@@ -28,9 +28,8 @@ func Validate(t store.Template, attachments []store.Attachment) string {
 		}
 		return fmt.Sprintf("不支持的字符集：%s", cs)
 	}
-	switch strings.ToLower(strings.TrimSpace(t.TransferEncoding)) {
-	case "", "base64", "quoted-printable", "qp", "8bit", "7bit", "binary":
-	default:
+	// 允许空、base64、quoted-printable、随机、7bit、8bit、binary
+	if !charset.IsSupportedTransfer(t.TransferEncoding) {
 		return fmt.Sprintf("不支持的传输编码：%s", t.TransferEncoding)
 	}
 	for _, a := range attachments {
