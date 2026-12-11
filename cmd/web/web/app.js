@@ -169,7 +169,7 @@ function renderOverview(sum, tasks) {
     <div class="card-head">
       <div class="row">
         <h2 style="margin:0">概览</h2>
-        <select id="task-pick">${tasks.map((x) => `<option value="${x.id}" ${x.id === t.id ? 'selected' : ''}>#${x.id} ${esc(x.name)}</option>`).join('')}</select>
+        <select id="task-pick">${(tasks || []).map((x) => `<option value="${x.id}" ${x.id === t.id ? 'selected' : ''}>#${x.id} ${esc(x.name)}</option>`).join('')}</select>
       </div>
       <div class="row">
         <button id="btn-start" class="small">▶ 开始</button>
@@ -221,7 +221,7 @@ function renderOverview(sum, tasks) {
   bind('btn-stop', () => taskAction(t.id, 'stop'));
   bind('btn-logs', async () => {
     const { logs } = await api(`/tasks/${t.id}/logs?limit=300`);
-    const html = logs.map(logRow).join('') || '<tr><td colspan="8" class="muted">暂无记录</td></tr>';
+    const html = (logs || []).map(logRow).join('') || '<tr><td colspan="8" class="muted">暂无记录</td></tr>';
     $('#view').insertAdjacentHTML('beforeend', `<div class="card"><h3>全部明细</h3>
       <div class="table-wrap"><table>
       <thead><tr><th>收件人</th><th>状态</th><th>码</th><th>阶段</th><th>MX</th><th>TLS</th><th>耗时</th><th class="wrap">错误</th></tr></thead>
@@ -319,8 +319,8 @@ async function viewTasks() {
     <div class="card-head"><h2 style="margin:0">新建任务</h2></div>
     <div class="grid">
       <label class="field">任务名<input id="t-name" placeholder="可留空自动命名"></label>
-      <label class="field">模板<select id="t-tpl">${templates.map((x) => `<option value="${x.id}">${esc(x.name)}</option>`).join('')}</select></label>
-      <label class="field">收件人列表<select id="t-list">${lists.map((x) => `<option value="${x.id}">${esc(x.name)}（${x.count} 人）</option>`).join('')}</select></label>
+      <label class="field">模板<select id="t-tpl">${(templates || []).map((x) => `<option value="${x.id}">${esc(x.name)}</option>`).join('')}</select></label>
+      <label class="field">收件人列表<select id="t-list">${(lists || []).map((x) => `<option value="${x.id}">${esc(x.name)}（${x.count} 人）</option>`).join('')}</select></label>
     </div>
     <div class="row" style="margin-top:12px">
       <button id="t-create">创建任务</button>
@@ -331,15 +331,20 @@ async function viewTasks() {
     <div class="card-head"><h3 style="margin:0">任务列表</h3><button class="ghost small" id="t-refresh">刷新</button></div>
     <div class="table-wrap"><table>
       <thead><tr><th>#</th><th>名称</th><th>模式</th><th>状态</th><th>总数</th><th>创建时间</th><th>操作</th></tr></thead>
-      <tbody>${tasks.map(taskRow).join('') || '<tr><td colspan="7" class="muted">暂无任务</td></tr>'}</tbody>
+      <tbody>${(tasks || []).map(taskRow).join('') || '<tr><td colspan="7" class="muted">暂无任务</td></tr>'}</tbody>
     </table></div>
   </div>`;
 
   $('#t-create').addEventListener('click', async () => {
+    const templateId = Number($('#t-tpl').value);
+    const listId = Number($('#t-list').value);
+    // 空下拉时 value 为 ""，Number("") === 0，必须提前拦，否则会提交 null 建出空任务
+    if (!templateId) return toast('请先在「模板管理」创建模板并选择', true);
+    if (!listId) return toast('请先在「收件人」创建列表并导入收件人', true);
     const body = {
       name: $('#t-name').value.trim(),
-      template_id: Number($('#t-tpl').value),
-      list_id: Number($('#t-list').value),
+      template_id: templateId,
+      list_id: listId,
     };
     try {
       const r = await api('/tasks', { method: 'POST', body });
@@ -395,7 +400,7 @@ async function viewLists() {
   <div class="card">
     <div class="table-wrap"><table>
       <thead><tr><th>#</th><th>名称</th><th>人数</th><th>来源</th><th>创建时间</th><th>操作</th></tr></thead>
-      <tbody>${lists.map((l) => `<tr>
+      <tbody>${(lists || []).map((l) => `<tr>
         <td>${l.id}</td><td>${esc(l.name)}</td><td>${l.count}</td><td>${esc(l.source)}</td><td>${fmtTime(l.created_at)}</td>
         <td class="row">
           <button class="small ghost" data-import="${l.id}" data-name="${esc(l.name)}">导入</button>
@@ -431,7 +436,7 @@ async function viewLists() {
     const { recipients, total } = await api(`/lists/${b.dataset.view}/recipients?limit=200`);
     $('#list-detail').innerHTML = `<div class="card"><h3>收件人（${total}）</h3>
       <div class="table-wrap"><table><thead><tr><th>#</th><th>邮箱</th><th>姓名</th><th>有效</th><th>状态</th></tr></thead>
-      <tbody>${recipients.map((r) => `<tr><td>${r.id}</td><td>${esc(r.email)}</td><td>${esc(r.name)}</td>
+      <tbody>${(recipients || []).map((r) => `<tr><td>${r.id}</td><td>${esc(r.email)}</td><td>${esc(r.name)}</td>
         <td>${r.valid ? '是' : '<span class="err">否</span>'}</td><td>${esc(r.status)}</td></tr>`).join('')}</tbody>
       </table></div></div>`;
   }));
@@ -456,7 +461,7 @@ async function viewTemplates() {
     <div class="card-head"><h2 style="margin:0">模板管理</h2><button class="small" id="tp-new">新建模板</button></div>
     <div class="table-wrap"><table>
       <thead><tr><th>#</th><th>名称</th><th>主题</th><th>编码</th><th>附件</th><th>操作</th></tr></thead>
-      <tbody>${templates.map((t) => `<tr>
+      <tbody>${(templates || []).map((t) => `<tr>
         <td>${t.id}</td><td>${esc(t.name)}</td><td>${esc(t.subject)}</td>
         <td>${esc(t.charset)}/${esc(t.transfer_encoding)}</td>
         <td>${(t.attachments || []).length}</td>
@@ -594,7 +599,7 @@ async function viewSMTP() {
     <p class="hint">导入格式（每行）：host:port|用户名|密码|发件邮箱；或 用户名:密码@host:port；同「主机+用户名」自动去重。</p>
     <div class="table-wrap"><table>
       <thead><tr><th><input type="checkbox" id="s-all"></th><th>#</th><th>名称</th><th>主机</th><th>端口</th><th>加密</th><th>用户名</th><th>发件邮箱</th><th>已发</th><th>失败</th><th>状态</th><th>操作</th></tr></thead>
-      <tbody>${accounts.map((a) => `<tr>
+      <tbody>${(accounts || []).map((a) => `<tr>
         <td><input type="checkbox" class="s-pick" value="${a.id}"></td>
         <td>${a.id}</td><td>${esc(a.name)}</td><td>${esc(a.host)}</td><td>${a.port}</td><td>${esc(a.encryption)}</td>
         <td>${esc(a.username)}</td><td>${esc(a.from_email)}</td><td>${a.sent_count}</td><td>${a.fail_count}</td>
@@ -719,7 +724,7 @@ async function viewProxies() {
     <p class="hint">每行一条：user:pass@host:port 或 host:port，可加 #备注。</p>
     <div class="table-wrap"><table>
       <thead><tr><th></th><th>#</th><th>地址</th><th>备注</th><th>成功</th><th>失败</th><th>状态</th></tr></thead>
-      <tbody>${proxies.map((p) => `<tr>
+      <tbody>${(proxies || []).map((p) => `<tr>
         <td><input type="checkbox" class="p-pick" value="${p.id}"></td>
         <td>${p.id}</td><td>${esc(p.url)}</td><td>${esc(p.label)}</td>
         <td>${p.ok_count}</td><td>${p.fail_count}</td>
@@ -760,7 +765,7 @@ async function viewHELO() {
     <p class="hint">「文件域名」模式从此池轮取；「随机真域名」模式也会优先使用池内条目。</p>
     <div class="table-wrap"><table>
       <thead><tr><th></th><th>#</th><th>域名</th><th>真域名</th><th>状态</th></tr></thead>
-      <tbody>${domains.map((d) => `<tr>
+      <tbody>${(domains || []).map((d) => `<tr>
         <td><input type="checkbox" class="h-pick" value="${d.id}"></td>
         <td>${d.id}</td><td>${esc(d.domain)}</td><td>${d.is_real ? '是' : '否'}</td>
         <td><span class="badge ${d.enabled ? 'ok' : 'warn'}">${d.enabled ? '启用' : '停用'}</span></td>
@@ -802,7 +807,7 @@ async function viewDKIM() {
   <div class="card">
     <div class="table-wrap"><table>
       <thead><tr><th>#</th><th>域名</th><th>选择器</th><th>通配</th><th>状态</th><th class="wrap">公钥 DNS 记录</th><th>操作</th></tr></thead>
-      <tbody>${keys.map((k) => `<tr>
+      <tbody>${(keys || []).map((k) => `<tr>
         <td>${k.id}</td><td>${esc(k.domain || '(通配)')}</td><td>${esc(k.selector)}</td>
         <td>${k.is_wildcard ? '是' : '否'}</td><td>${k.active ? '启用' : '停用'}</td>
         <td class="wrap"><code>${esc(k.public_dns)}</code></td>
@@ -849,7 +854,7 @@ async function viewHeaders() {
   <div class="card">
     <div class="table-wrap"><table>
       <thead><tr><th>#</th><th>名称</th><th class="wrap">值</th><th>状态</th><th>操作</th></tr></thead>
-      <tbody>${headers.map((h) => `<tr>
+      <tbody>${(headers || []).map((h) => `<tr>
         <td>${h.id}</td><td>${esc(h.name)}</td><td class="wrap">${esc(h.value)}</td>
         <td><span class="badge ${h.enabled ? 'ok' : 'warn'}">${h.enabled ? '启用' : '停用'}</span></td>
         <td><button class="small danger" data-del="${h.id}">删除</button></td></tr>`).join('') || '<tr><td colspan="5" class="muted">暂无自定义头</td></tr>'}
@@ -1023,7 +1028,7 @@ async function viewProbes() {
   <div class="card">
     <div class="table-wrap"><table>
       <thead><tr><th>#</th><th>类型</th><th>状态</th><th>进度</th><th>创建时间</th><th>操作</th></tr></thead>
-      <tbody>${runs.map((r) => `<tr>
+      <tbody>${(runs || []).map((r) => `<tr>
         <td>${r.id}</td><td>${esc(r.kind)}</td><td>${esc(r.state)}</td><td>${r.done}/${r.total}</td>
         <td>${fmtTime(r.created_at)}</td>
         <td class="row"><button class="small ghost" data-view="${r.id}">结果</button>
@@ -1047,7 +1052,7 @@ async function viewProbes() {
     $('#probe-detail').innerHTML = `<div class="card"><h3>结果 #${run.id}（${esc(run.kind)}）</h3>
       <div class="table-wrap"><table>
       <thead><tr><th>主机</th><th>MX</th><th>IP</th><th>OK</th><th>码</th><th>TLS</th><th>JA3</th><th>量子</th><th>耗时</th><th class="wrap">错误</th></tr></thead>
-      <tbody>${results.map((p) => `<tr>
+      <tbody>${(results || []).map((p) => `<tr>
         <td>${esc(p.host)}</td><td>${esc(p.mx)}</td><td>${esc(p.ip)}</td>
         <td>${p.ok ? '<span class="ok">是</span>' : '否'}</td><td>${p.code}</td>
         <td>${esc(p.tls_version)}</td><td>${esc(p.ja3)}</td><td>${p.quantum ? '是' : '否'}</td>
@@ -1066,7 +1071,7 @@ async function viewAudit() {
   $('#view').innerHTML = `<div class="card"><h2>审计日志</h2>
     <div class="table-wrap"><table>
     <thead><tr><th>时间</th><th>用户</th><th>动作</th><th>对象</th><th class="wrap">载荷</th><th>IP</th></tr></thead>
-    <tbody>${logs.map((l) => `<tr><td>${fmtTime(l.at)}</td><td>${l.user_id ?? '—'}</td>
+    <tbody>${(logs || []).map((l) => `<tr><td>${fmtTime(l.at)}</td><td>${l.user_id ?? '—'}</td>
       <td>${esc(l.action)}</td><td>${esc(l.target)}</td><td class="wrap">${esc(l.payload)}</td><td>${esc(l.ip)}</td></tr>`).join('')
       || '<tr><td colspan="6" class="muted">暂无日志</td></tr>'}</tbody></table></div></div>`;
 }
@@ -1086,7 +1091,7 @@ async function viewUsers() {
   </div>
   <div class="card"><div class="table-wrap"><table>
     <thead><tr><th>#</th><th>邮箱</th><th>显示名</th><th>角色</th><th>状态</th><th>创建时间</th><th>操作</th></tr></thead>
-    <tbody>${users.map((u) => `<tr><td>${u.id}</td><td>${esc(u.email)}</td><td>${esc(u.display_name)}</td>
+    <tbody>${(users || []).map((u) => `<tr><td>${u.id}</td><td>${esc(u.email)}</td><td>${esc(u.display_name)}</td>
       <td>${esc(u.role)}</td><td>${u.disabled ? '<span class="err">禁用</span>' : '正常'}</td>
       <td>${fmtTime(u.created_at)}</td>
       <td class="row"><button class="small ghost" data-pw="${u.id}">改密</button>

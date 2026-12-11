@@ -95,7 +95,7 @@ func (d *DB) ListUsers(ctx context.Context) ([]User, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []User
+	out := make([]User, 0)
 	for rows.Next() {
 		var u User
 		var disabled int

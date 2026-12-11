@@ -1,0 +1,53 @@
+time=2026-12-11T17:29:03.110+08:00 level=INFO msg="Web 端已启动" addr=0.0.0.0:18080 version=0.1.0
+
+  打开 http://0.0.0.0:18080
+
+time=2026-12-11T17:29:03.151+08:00 level=INFO msg=http method=GET path=/api/users status=200 ms=1
+time=2026-12-11T17:29:04.306+08:00 level=INFO msg=http method=GET path=/api/settings status=200 ms=0
+time=2026-12-11T17:29:04.672+08:00 level=INFO msg=http method=GET path=/api/templates status=200 ms=0
+time=2026-12-11T17:29:04.985+08:00 level=INFO msg=http method=GET path=/api/tasks status=200 ms=0
+time=2026-12-11T17:29:04.986+08:00 level=INFO msg=http method=GET path=/api/templates status=200 ms=1
+time=2026-12-11T17:29:04.988+08:00 level=INFO msg=http method=GET path=/api/lists status=200 ms=1
+time=2026-12-11T17:29:05.856+08:00 level=INFO msg=http method=GET path=/api/health status=200 ms=0
+time=2026-12-11T17:29:10.376+08:00 level=INFO msg=http method=POST path=/api/tasks/1/start status=200 ms=0
+time=2026-12-11T17:29:10.791+08:00 level=INFO msg=http method=GET path=/api/tasks status=200 ms=0
+time=2026-12-11T17:29:10.791+08:00 level=INFO msg=http method=GET path=/api/lists status=200 ms=0
+time=2026-12-11T17:29:10.803+08:00 level=INFO msg=http method=GET path=/api/templates status=200 ms=12
+time=2026-12-11T17:29:12.948+08:00 level=INFO msg=http method=POST path=/api/tasks/1/pause status=409 ms=0
+time=2026-12-11T17:29:14.823+08:00 level=INFO msg=http method=POST path=/api/tasks/1/stop status=200 ms=0
+time=2026-12-11T17:29:15.227+08:00 level=INFO msg=http method=GET path=/api/tasks status=200 ms=0
+time=2026-12-11T17:29:15.227+08:00 level=INFO msg=http method=GET path=/api/templates status=200 ms=0
+time=2026-12-11T17:29:15.227+08:00 level=INFO msg=http method=GET path=/api/lists status=200 ms=0
+time=2026-12-11T17:29:23.785+08:00 level=INFO msg=http method=GET path=/api/templates status=200 ms=0
+time=2026-12-11T17:29:25.777+08:00 level=INFO msg=http method=GET path=/api/templates/1 status=200 ms=0
+time=2026-12-11T17:29:42.035+08:00 level=INFO msg=http method=GET path=/api/tasks status=200 ms=0
+time=2026-12-11T17:29:42.035+08:00 level=INFO msg=http method=GET path=/api/lists status=200 ms=0
+time=2026-12-11T17:29:42.035+08:00 level=INFO msg=http method=GET path=/api/templates status=200 ms=0
+time=2026-12-11T17:30:57.432+08:00 level=INFO msg=http method=POST path=/api/login status=200 ms=85
+time=2026-12-11T17:30:57.909+08:00 level=INFO msg=http method=GET path=/api/proxies status=200 ms=0
+time=2026-12-11T17:30:57.921+08:00 level=INFO msg=http method=GET path=/api/helo-domains status=200 ms=0
+time=2026-12-11T17:30:57.933+08:00 level=INFO msg=http method=GET path=/api/dkim-keys status=200 ms=0
+time=2026-12-11T17:30:57.945+08:00 level=INFO msg=http method=GET path=/api/headers status=200 ms=0
+time=2026-12-11T17:30:57.956+08:00 level=INFO msg=http method=GET path=/api/lists status=200 ms=0
+time=2026-12-11T17:30:57.968+08:00 level=INFO msg=http method=GET path=/api/probes status=200 ms=0
+time=2026-12-11T17:30:57.982+08:00 level=INFO msg=http method=GET path=/api/tasks/1 status=200 ms=1
+time=2026-12-11T17:30:59.084+08:00 level=INFO msg=http method=GET path=/api/me status=401 ms=0
+time=2026-12-11T17:31:00.275+08:00 level=INFO msg=http method=POST path=/api/login status=200 ms=75
+time=2026-12-11T17:31:00.294+08:00 level=INFO msg=http method=GET path=/api/me status=200 ms=0
+time=2026-12-11T17:31:00.327+08:00 level=INFO msg=http method=GET path=/api/meta status=200 ms=0
+time=2026-12-11T17:31:00.345+08:00 level=INFO msg=http method=GET path=/api/tasks status=200 ms=0
+time=2026-12-11T17:31:00.355+08:00 level=INFO msg=http method=GET path=/api/tasks/2 status=200 ms=0
+time=2026-12-11T17:31:02.170+08:00 level=INFO msg=http method=GET path=/api/tasks/2/events status=200 ms=1811
+time=2026-12-11T17:31:02.170+08:00 level=INFO msg=http method=GET path=/api/tasks status=200 ms=1
+time=2026-12-11T17:31:02.170+08:00 level=INFO msg=http method=GET path=/api/templates status=200 ms=0
+time=2026-12-11T17:31:02.171+08:00 level=INFO msg=http method=GET path=/api/lists status=200 ms=1
+time=2026-12-11T17:31:03.152+08:00 level=INFO msg=http method=GET path=/api/lists status=200 ms=0
+time=2026-12-11T17:31:04.130+08:00 level=INFO msg=http method=GET path=/api/templates status=200 ms=0
+time=2026-12-11T17:31:05.113+08:00 level=INFO msg=http method=GET path=/api/smtp-accounts status=200 ms=0
+time=2026-12-11T17:31:06.104+08:00 level=INFO msg=http method=GET path=/api/settings status=200 ms=0
+time=2026-12-11T17:31:07.136+08:00 level=INFO msg=http method=GET path=/api/proxies status=200 ms=0
+time=2026-12-11T17:31:08.111+08:00 level=INFO msg=http method=GET path=/api/dkim-keys status=200 ms=0
+time=2026-12-11T17:31:09.099+08:00 level=INFO msg=http method=GET path=/api/headers status=200 ms=0
+time=2026-12-11T17:31:10.082+08:00 level=INFO msg=http method=GET path=/api/helo-domains status=200 ms=0
+time=2026-12-11T17:31:11.061+08:00 level=INFO msg=http method=GET path=/api/probes status=200 ms=0
+time=2026-12-11T17:31:12.030+08:00 level=INFO msg=http method=GET path=/api/audit status=200 ms=0

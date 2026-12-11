@@ -68,7 +68,7 @@ func (d *DB) ListProbeRuns(ctx context.Context, userID int64, limit int) ([]Prob
 		return nil, err
 	}
 	defer rows.Close()
-	var out []ProbeRun
+	out := make([]ProbeRun, 0)
 	for rows.Next() {
 		var r ProbeRun
 		var ended sql.NullInt64
@@ -108,7 +108,7 @@ func (d *DB) ListProbeResults(ctx context.Context, runID int64, limit int) ([]Pr
 		return nil, err
 	}
 	defer rows.Close()
-	var out []ProbeResult
+	out := make([]ProbeResult, 0)
 	for rows.Next() {
 		var p ProbeResult
 		var ok, quantum int
@@ -170,7 +170,7 @@ func (d *DB) ListAudit(ctx context.Context, limit int) ([]AuditLog, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []AuditLog
+	out := make([]AuditLog, 0)
 	for rows.Next() {
 		var a AuditLog
 		var uid sql.NullInt64

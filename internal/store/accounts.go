@@ -21,7 +21,7 @@ func (d *DB) ListAccounts(ctx context.Context, userID int64) ([]SMTPAccount, err
 		return nil, err
 	}
 	defer rows.Close()
-	var out []SMTPAccount
+	out := make([]SMTPAccount, 0)
 	for rows.Next() {
 		a, err := scanAccount(rows)
 		if err != nil {

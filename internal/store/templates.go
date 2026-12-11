@@ -18,7 +18,7 @@ func (d *DB) ListTemplates(ctx context.Context, userID int64) ([]Template, error
 		return nil, err
 	}
 	defer rows.Close()
-	var out []Template
+	out := make([]Template, 0)
 	for rows.Next() {
 		t, err := scanTemplate(rows)
 		if err != nil {
@@ -117,7 +117,7 @@ func (d *DB) listAttachments(ctx context.Context, templateID int64) ([]Attachmen
 		return nil, err
 	}
 	defer rows.Close()
-	var out []Attachment
+	out := make([]Attachment, 0)
 	for rows.Next() {
 		var a Attachment
 		if err := rows.Scan(&a.ID, &a.TemplateID, &a.FileName, &a.MIMEType, &a.SizeBytes, &a.CreatedAt); err != nil {
@@ -154,7 +154,7 @@ func (d *DB) LoadAttachments(ctx context.Context, templateID int64) ([]Attachmen
 		return nil, err
 	}
 	defer rows.Close()
-	var out []Attachment
+	out := make([]Attachment, 0)
 	for rows.Next() {
 		var a Attachment
 		var blob []byte

@@ -136,7 +136,7 @@ func (d *DB) ListTasks(ctx context.Context, userID int64, limit int) ([]Task, er
 		return nil, err
 	}
 	defer rows.Close()
-	var out []Task
+	out := make([]Task, 0)
 	for rows.Next() {
 		t, err := scanTask(rows)
 		if err != nil {
@@ -252,7 +252,7 @@ func (d *DB) itemsByIDs(ctx context.Context, ids []int64) ([]TaskItem, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []TaskItem
+	out := make([]TaskItem, 0)
 	for rows.Next() {
 		it, err := scanItem(rows)
 		if err != nil {
@@ -374,7 +374,7 @@ func (d *DB) ListSendLogs(ctx context.Context, taskID int64, limit int) ([]SendL
 		return nil, err
 	}
 	defer rows.Close()
-	var out []SendLog
+	out := make([]SendLog, 0)
 	for rows.Next() {
 		var l SendLog
 		var ok int

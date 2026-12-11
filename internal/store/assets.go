@@ -20,7 +20,7 @@ func (d *DB) ListProxies(ctx context.Context, userID int64) ([]Proxy, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []Proxy
+	out := make([]Proxy, 0)
 	for rows.Next() {
 		var p Proxy
 		var enabled int
@@ -117,7 +117,7 @@ func (d *DB) ListHELODomains(ctx context.Context, userID int64) ([]HELODomain, e
 		return nil, err
 	}
 	defer rows.Close()
-	var out []HELODomain
+	out := make([]HELODomain, 0)
 	for rows.Next() {
 		var h HELODomain
 		var isReal, enabled int
@@ -198,7 +198,7 @@ func (d *DB) ListDKIMKeys(ctx context.Context, userID int64) ([]DKIMKey, error) 
 		return nil, err
 	}
 	defer rows.Close()
-	var out []DKIMKey
+	out := make([]DKIMKey, 0)
 	for rows.Next() {
 		var k DKIMKey
 		var wild, active int
@@ -221,7 +221,7 @@ func (d *DB) ActiveDKIMKeys(ctx context.Context, userID int64) ([]DKIMKey, error
 		return nil, err
 	}
 	defer rows.Close()
-	var out []DKIMKey
+	out := make([]DKIMKey, 0)
 	for rows.Next() {
 		var k DKIMKey
 		var wild, active int
@@ -281,7 +281,7 @@ func (d *DB) ListHeaderItems(ctx context.Context, userID int64) ([]HeaderItem, e
 		return nil, err
 	}
 	defer rows.Close()
-	var out []HeaderItem
+	out := make([]HeaderItem, 0)
 	for rows.Next() {
 		var h HeaderItem
 		var enabled int

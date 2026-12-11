@@ -18,7 +18,7 @@ func (d *DB) ListLists(ctx context.Context, userID int64) ([]List, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []List
+	out := make([]List, 0)
 	for rows.Next() {
 		var l List
 		if err := rows.Scan(&l.ID, &l.UserID, &l.Name, &l.Source, &l.Count, &l.CreatedAt); err != nil {
@@ -168,7 +168,7 @@ func (d *DB) ListRecipients(ctx context.Context, listID int64, offset, limit int
 		return nil, 0, err
 	}
 	defer rows.Close()
-	var out []Recipient
+	out := make([]Recipient, 0)
 	for rows.Next() {
 		var r Recipient
 		var valid int
@@ -209,7 +209,7 @@ func (d *DB) PendingRecipients(ctx context.Context, listID int64) ([]RecipientEn
 		return nil, err
 	}
 	defer rows.Close()
-	var out []RecipientEntry
+	out := make([]RecipientEntry, 0)
 	for rows.Next() {
 		var e RecipientEntry
 		if err := rows.Scan(&e.Email, &e.Name); err != nil {
