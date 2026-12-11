@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -48,6 +49,8 @@ func (s *Server) Routes() http.Handler {
 		r.Post("/login", s.handleLogin)
 		r.Post("/logout", s.handleLogout)
 		r.Get("/health", s.handleHealth)
+		r.Get("/readyz", s.handleReadyz)
+		r.Get("/metrics", s.handleMetrics)
 
 		r.Group(func(r chi.Router) {
 			r.Use(s.requireAuth)
@@ -185,6 +188,65 @@ func readJSON(r *http.Request, v any) error {
 // handleHealth 是免鉴权探活。
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true, "version": s.Version, "at": time.Now().Unix()})
+}
+
+// handleReadyz 是就绪探针：数据库可 ping 才算就绪（k8s readinessProbe / LB 健康检查用）。
+func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	defer cancel()
+	if err := s.DB.Ping(ctx); err != nil {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte("db: " + err.Error() + "\n"))
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte("ready\n"))
+}
+
+// handleMetrics 输出 Prometheus 文本格式指标（无需鉴权，建议只在内网暴露）。
+func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
+	sample := monitor.Read()
+	m, err := s.DB.MetricsSnapshot(r.Context())
+
+	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+	var b strings.Builder
+	line := func(format string, args ...any) { fmt.Fprintf(&b, format+"\n", args...) }
+	help := func(name, typ, desc string) {
+		line("# HELP %s %s", name, desc)
+		line("# TYPE %s %s", name, typ)
+	}
+
+	help("xj_uptime_seconds", "gauge", "进程运行时长（秒）")
+	line("xj_uptime_seconds %d", monitor.UptimeSeconds())
+	help("xj_cpu_percent", "gauge", "本进程 CPU 占用百分比")
+	line("xj_cpu_percent %.2f", sample.CPUPercent)
+	help("xj_mem_mb", "gauge", "进程内存（MB）")
+	line("xj_mem_mb %.2f", sample.MemMB)
+	help("xj_build_info", "gauge", "构建信息，值恒为 1")
+	line("xj_build_info{version=%q} 1", s.Version)
+
+	help("xj_tasks", "gauge", "按状态统计的任务数")
+	for st, n := range m.TasksByState {
+		line("xj_tasks{state=%q} %d", st, n)
+	}
+	help("xj_task_items", "gauge", "按状态统计的投递明细数")
+	for st, n := range m.ItemsByState {
+		line("xj_task_items{state=%q} %d", st, n)
+	}
+	help("xj_queue_depth", "gauge", "待发明细总数")
+	line("xj_queue_depth %d", m.QueueDepth)
+	help("xj_smtp_accounts", "gauge", "邮局总数与启用数")
+	line("xj_smtp_accounts{state=\"all\"} %d", m.Accounts)
+	line("xj_smtp_accounts{state=\"enabled\"} %d", m.AccountsActive)
+	help("xj_users", "gauge", "用户数")
+	line("xj_users %d", m.Users)
+
+	if err != nil {
+		line("# 指标快照部分失败：%s", err.Error())
+	}
+	_, _ = w.Write([]byte(b.String()))
 }
 
 // handleMonitor 返回进程级 CPU / 内存采样（对齐原版 性能监控）。

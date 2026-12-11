@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/emmanuelkatte-sys/xinanjiang-web-mailer/internal/api"
+	"github.com/emmanuelkatte-sys/xinanjiang-web-mailer/internal/applock"
 	"github.com/emmanuelkatte-sys/xinanjiang-web-mailer/internal/queue"
 	"github.com/emmanuelkatte-sys/xinanjiang-web-mailer/internal/secretbox"
 	"github.com/emmanuelkatte-sys/xinanjiang-web-mailer/internal/store"
@@ -28,13 +29,16 @@ import (
 //go:embed all:web
 var webFS embed.FS
 
-const version = "0.1.0"
+// version 由构建时注入：-ldflags "-X main.version=1.2.3"。
+var version = "dev"
 
 func main() {
 	addr := flag.String("addr", "127.0.0.1:8080", "监听地址")
 	dataDir := flag.String("data", "data", "数据目录（数据库与主密钥）")
 	dbPath := flag.String("db", "", "数据库文件路径（默认 <data>/app.db）")
 	logLevel := flag.String("log", "info", "日志级别：debug/info/warn/error")
+	lockFile := flag.String("lock", "", "单实例锁文件（默认 <data>/xjweb.lock，置 none 关闭）")
+	noRecover := flag.Bool("no-recover-tasks", false, "启动时不把残留的「运行中」任务标记为已停止")
 	flag.Parse()
 
 	level := slog.LevelInfo
@@ -54,6 +58,21 @@ func main() {
 		os.Exit(1)
 	}
 
+	// 单实例锁：防止两个进程操作同一 SQLite 文件（工业级部署必须）
+	if !strings.EqualFold(*lockFile, "none") {
+		lp := *lockFile
+		if lp == "" {
+			lp = filepath.Join(*dataDir, "xjweb.lock")
+		}
+		lock, lerr := applock.Acquire(lp)
+		if lerr != nil {
+			logger.Error("获取单实例锁失败", "err", lerr, "path", lp)
+			os.Exit(1)
+		}
+		defer lock.Release()
+		logger.Info("已获得单实例锁", "path", lp)
+	}
+
 	box, err := secretbox.Open(filepath.Join(*dataDir, "master.key"))
 	if err != nil {
 		logger.Error("初始化主密钥失败", "err", err)
@@ -70,6 +89,20 @@ func main() {
 		os.Exit(1)
 	}
 	defer db.Close()
+
+	// 启动纠偏：进程被杀/重启后，数据库里可能残留「运行中」任务
+	if !*noRecover {
+		if n, rerr := db.ResetRunningTasks(context.Background()); rerr != nil {
+			logger.Warn("纠偏运行中任务失败", "err", rerr)
+		} else if n > 0 {
+			logger.Warn("已把残留的运行中任务标记为已停止", "count", n)
+		}
+		if n, rerr := db.ResetSendingItems(context.Background()); rerr != nil {
+			logger.Warn("纠偏发送中明细失败", "err", rerr)
+		} else if n > 0 {
+			logger.Warn("已把卡在发送中的明细退回待发", "count", n)
+		}
+	}
 
 	if err := bootstrapAdmin(db, logger); err != nil {
 		logger.Error("初始化管理员失败", "err", err)

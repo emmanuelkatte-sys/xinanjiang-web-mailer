@@ -1,0 +1,65 @@
+# 新安江 Web 发件平台 — Nginx 反向代理示例
+#
+# 关键点：
+#   1) SSE（/api/tasks/{id}/events）必须关闭缓冲，否则进度不刷新
+#   2) 上传附件与导入名单需要放大 client_max_body_size
+#   3) 代理超时要覆盖长连接
+
+upstream xjweb {
+    server 127.0.0.1:8080;
+    keepalive 32;
+}
+
+server {
+    listen 80;
+    server_name mailer.example.com;
+    # 生产建议强制 HTTPS：
+    # return 301 https://$host$request_uri;
+
+    client_max_body_size 32m;
+
+    # 安全响应头
+    add_header X-Content-Type-Options nosniff always;
+    add_header X-Frame-Options SAMEORIGIN always;
+    add_header Referrer-Policy no-referrer always;
+
+    # SSE 进度流：单独匹配并彻底关闭缓冲
+    location ~ ^/api/tasks/[0-9]+/events$ {
+        proxy_pass http://xjweb;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        proxy_buffering off;
+        proxy_cache off;
+        chunked_transfer_encoding on;
+        gzip off;
+        proxy_read_timeout 1h;
+        proxy_send_timeout 1h;
+    }
+
+    location / {
+        proxy_pass http://xjweb;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        proxy_read_timeout 300s;
+        proxy_connect_timeout 10s;
+    }
+
+    # 指标端点建议只在监控网段可访问
+    location = /api/metrics {
+        allow 10.0.0.0/8;
+        allow 172.16.0.0/12;
+        allow 192.168.0.0/16;
+        deny all;
+        proxy_pass http://xjweb;
+    }
+}

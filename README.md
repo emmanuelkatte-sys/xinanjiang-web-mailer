@@ -291,3 +291,22 @@ data/master.key      落库加密主密钥（0600，勿入版本库）
 - **默认值**：报告明确默认值未固化，本项目按稳妥值设定且界面可改。
 - **HTTPS**：本地监听明文 HTTP，生产部署请前置反向代理终止 TLS。
 - **引擎前端**：只监听回环、无鉴权，供本机 worker 使用，请勿暴露到网络。
+
+## 生产部署（Linux）
+
+完整手册见 [docs/DEPLOY-LINUX.md](docs/DEPLOY-LINUX.md)，涵盖 systemd、反向代理（SSE）、
+备份恢复、升级回滚、监控告警、性能调优、故障排查与安全清单。
+
+```bash
+# 交叉编译发行包（amd64 + arm64，含校验和）
+make release            # 产物在 dist/
+
+# 单机 systemd 部署
+sudo install -m 0755 xjweb xjengine /usr/local/bin/
+sudo install -m 0644 deploy/systemd/xjweb.service /etc/systemd/system/
+sudo install -m 0640 deploy/xjweb.env.example /etc/xjmail/xjweb.env
+sudo systemctl daemon-reload && sudo systemctl enable --now xjweb
+curl -fsS http://127.0.0.1:8080/api/readyz
+```
+
+运维端点：`/api/health`（存活）、`/api/readyz`（就绪，含 DB ping）、`/api/metrics`（Prometheus）。

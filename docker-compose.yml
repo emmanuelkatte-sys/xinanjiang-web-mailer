@@ -15,8 +15,10 @@ services:
       # 不填则自动生成 /data/master.key —— 该文件丢失将无法解密已存的 SMTP 密码与 DKIM 私钥。
       # XJ_MASTER_KEY: ""
     restart: unless-stopped
+    # 单实例锁在 /data 上，因此不要对同一 volume 起多副本
+    stop_grace_period: 30s
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/api/health"]
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/api/readyz"]
       interval: 30s
       timeout: 5s
       retries: 3

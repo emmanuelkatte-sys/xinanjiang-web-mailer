@@ -1,0 +1,44 @@
+[Unit]
+Description=Xin'anjiang Web Mailer (Go)
+Documentation=https://github.com/emmanuelkatte-sys/xinanjiang-web-mailer
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# 专用低权限用户：sudo useradd -r -s /usr/sbin/nologin -d /var/lib/xjmail xjmail
+User=xjmail
+Group=xjmail
+WorkingDirectory=/var/lib/xjmail
+EnvironmentFile=-/etc/xjmail/xjweb.env
+# 单实例锁在 <data>/xjweb.lock，重复启动会立即失败退出
+ExecStart=/usr/local/bin/xjweb -addr 0.0.0.0:8080 -data /var/lib/xjmail -log info
+# SIGTERM → 停止调度、关连接池、关闭 HTTP（进程内超时 10s）
+KillSignal=SIGTERM
+KillMode=mixed
+TimeoutStopSec=30
+Restart=always
+RestartSec=3
+
+# 资源与句柄（发件是 IO 密集，句柄上限要够）
+LimitNOFILE=65535
+# 内存软上限：Go 运行时按 GOMEMLIMIT 主动回收，避免被 OOM 一刀切
+Environment=GOMEMLIMIT=1536MiB
+
+# 安全加固
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectClock=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+# 唯一可写目录：数据库、主密钥、锁文件
+ReadWritePaths=/var/lib/xjmail
+
+[Install]
+WantedBy=multi-user.target
