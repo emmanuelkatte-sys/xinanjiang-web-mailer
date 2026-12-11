@@ -17,7 +17,7 @@ import (
 
 // DKIMKey 是一条 DKIM 密钥引用。
 type DKIMKey struct {
-	Domain     string `json:"domain"`      // 空 = 通配兜底
+	Domain     string `json:"domain"` // 空 = 通配兜底
 	Selector   string `json:"selector"`
 	PrivateKey string `json:"private_key"` // PEM 明文；文件仅在任务目录内，权限 0600
 	Wildcard   bool   `json:"wildcard"`
@@ -55,14 +55,14 @@ type DKIMCfg struct {
 
 // TaskConfig 是单个任务的引擎配置（engine.json）。
 type TaskConfig struct {
-	TaskID    int64  `json:"task_id"`
-	Mode      string `json:"mode"`
-	DNS       string `json:"dns"`
-	TLS       string `json:"tls"`
-	Profile   string `json:"profile"`
-	CertCN    string `json:"cert_cn"`
-	CertPerConn bool `json:"cert_per_conn"`
-	TimeoutS  int    `json:"timeout_s"`
+	TaskID      int64  `json:"task_id"`
+	Mode        string `json:"mode"`
+	DNS         string `json:"dns"`
+	TLS         string `json:"tls"`
+	Profile     string `json:"profile"`
+	CertCN      string `json:"cert_cn"`
+	CertPerConn bool   `json:"cert_per_conn"`
+	TimeoutS    int    `json:"timeout_s"`
 
 	HELO   HELOCfg   `json:"helo"`
 	Proxy  ProxyCfg  `json:"proxy"`
@@ -76,6 +76,10 @@ type TaskConfig struct {
 
 	// 本地前端允许的最大消息字节数
 	MaxMessageBytes int `json:"max_message_bytes"`
+
+	// 直投连接池（对齐原版 Core.特快连接池）
+	PoolPerHost int `json:"pool_per_host"` // 每主机并发上限
+	PoolQuota   int `json:"pool_quota"`    // 每连接可发封数（= 特快轮换间隔）
 
 	// TestRelayAddr 仅用于自动化测试：非空时把投递目标强制指向该 SMTP 中继，
 	// 从而在不依赖真实 MX 的前提下验证整条引擎通道。生产配置不填写。

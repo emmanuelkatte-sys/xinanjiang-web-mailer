@@ -200,6 +200,7 @@ func (d *Dispatcher) run(ctx context.Context, st *runState) {
 		select {
 		case port := <-portCh:
 			frontend = fe
+			defer fe.Close() // 任务结束关闭直投连接池
 			local = NewLocalFrontend(port, time.Duration(settings.ConnectTimeout)*time.Second*3)
 		case <-time.After(8 * time.Second):
 			feCancel()

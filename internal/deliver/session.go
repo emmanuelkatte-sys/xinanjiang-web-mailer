@@ -80,6 +80,9 @@ type Delivery struct {
 	RelayAuth     *Auth
 
 	Insecure bool // TLS 跳过校验证书
+
+	// Pool 非空且 Direct 为真时，直投走连接池（对齐原版 特快连接池）。
+	Pool *FastPool
 }
 
 // sendTo 对单个已解析目标执行一次投递。
@@ -342,6 +345,29 @@ type mxTarget struct {
 	Domain string
 }
 
+// sendPooled 通过直投连接池投递一封（复用连接，配额到顶后自动换新）。
+func (d *Delivery) sendPooled(ctx context.Context, t mxTarget) Result {
+	helo := d.HELO
+	if helo == "" {
+		helo = "localhost"
+	}
+	ch, err := d.Pool.Borrow(ctx, t.Host, helo)
+	if err != nil {
+		return Result{
+			Stage: StageConnect, Error: err.Error(), Retryable: true,
+			MXHost: t.Host, HELO: helo, MXTried: []string{t.Host},
+		}
+	}
+	res := ch.Deliver(d.From, d.To, d.Message)
+	res.MXHost, res.HELO = ch.MXHost, ch.HELO
+	res.TLSVersion, res.Profile, res.JA3 = ch.TLSVersion, ch.Profile, ch.JA3
+	if res.SMTPIP == "" {
+		res.SMTPIP = ch.SMTPIP
+	}
+	d.Pool.Return(t.Host, helo, ch, res.OK)
+	return res
+}
+
 // resolveTargets 解析出全部可尝试目标（按 MX 优先级排序）。
 //
 // 原版会逐个尝试 MX，全部失败才报「全部 MX 连接失败」；这里保持同一语义。
@@ -387,7 +413,12 @@ func (d *Delivery) Send(ctx context.Context) Result {
 	}
 	var last Result
 	for i, t := range targets {
-		r := d.sendTo(ctx, t)
+		var r Result
+		if d.Pool != nil && d.Direct {
+			r = d.sendPooled(ctx, t)
+		} else {
+			r = d.sendTo(ctx, t)
+		}
 		r.MXTried = append(r.MXTried, t.Host)
 		if r.OK {
 			return r

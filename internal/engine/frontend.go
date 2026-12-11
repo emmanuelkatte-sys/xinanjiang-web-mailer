@@ -32,16 +32,42 @@ type Frontend struct {
 	signer map[string]*dkim.Signer // selector|domain -> signer
 	mu     sync.Mutex
 	seq    atomic.Int64
+	pool   *deliver.FastPool // 直投连接池（特快模式）
 }
 
 // NewFrontend 构造前端。
 func NewFrontend(cfg TaskConfig) *Frontend {
 	cfg.normalize()
-	return &Frontend{
+	f := &Frontend{
 		cfg:   cfg,
 		helo:  helo.New(cfg.HELO.Mode, cfg.HELO.Value, cfg.HELO.Suffix, cfg.HELO.Domains),
 		certs: &deliver.CertSource{PerConn: cfg.CertPerConn, CN: cfg.CertCN},
 	}
+	// 直投连接池：按 (MX 主机, HELO) 复用连接，配额到顶换新
+	f.pool = deliver.NewFastPool(deliver.FastPoolOptions{
+		PerHost: cfg.PoolPerHost,
+		Quota:   cfg.PoolQuota,
+		Timeout: time.Duration(cfg.TimeoutS) * time.Second,
+		Profile: cfg.Profile,
+		TLSMode: cfg.TLS,
+		Rotator: f.pickProxy,
+	})
+	return f
+}
+
+// Close 关闭前端持有的直投连接池（任务结束时调用）。
+func (f *Frontend) Close() {
+	if f.pool != nil {
+		f.pool.Close()
+	}
+}
+
+// PoolStats 返回连接池规模，便于日志观察复用效果。
+func (f *Frontend) PoolStats() (hosts, conns int) {
+	if f.pool == nil {
+		return 0, 0
+	}
+	return f.pool.Stats()
 }
 
 // Listen 启动监听并阻塞服务。onReady 在拿到端口后调用一次。
@@ -319,6 +345,9 @@ func (f *Frontend) deliverMessage(from string, rcpts []string, msg []byte) (int,
 		// 测试注入点：绕过 MX 解析，直接投到本地 mock 中继。
 		d.RelayHostPort = f.cfg.TestRelayAddr
 		d.Direct = false
+	} else if d.Direct && f.pool != nil {
+		// 特快：走连接池复用（对齐原版 特快连接池）
+		d.Pool = f.pool
 	}
 	res := d.Send(ctx)
 	if res.OK {

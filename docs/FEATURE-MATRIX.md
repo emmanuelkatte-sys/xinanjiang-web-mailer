@@ -324,7 +324,7 @@ runSelfTest / startMockSMTP / dash
 | 本轮停用 / 重置本轮 | ✅ `round_disabled` / `round_sent` + 任务开始时 `ResetRound` |
 | CPU% / 内存 / 阶段耗时 | ✅ `internal/monitor` + `/api/monitor` + SSE `last_ms` |
 | 并发闸门 | ✅ 修复：`concurrency` 之前只用于预取，实际并行度是 2×；现用信号量严格限制 |
-| 特快连接池（HELO+目标域复用） | ⏳ 待做（需给引擎协议加会话标识） |
+| 特快连接池（HELO+目标域复用） | ✅ `deliver.FastPool`：`ConcurrentDictionary<"host|helo", 主机池>` 语义，主机池含并发闸门 + 空闲连接，每连接配额 = 特快轮换间隔 |
 
 ### 批次 6（已完成）— P3 界面细节
 
@@ -401,3 +401,44 @@ Content-Transfer-Encoding: 8bit        ← HTML 池
 > 原版两个池的具体元素存在 PE 的 FieldRVA 常量表里（4 个 / 3 个 int32），
 > 与命令式逻辑无关；这里按「文本不含 8bit、HTML 含 8bit」的等价分布配置，
 > 保证每封报文都合法且分布与原版一致。
+
+---
+
+## 九、特快连接池（从 IL + 字段还原，已实现）
+
+原版 `尼哥发件.Core.特快连接池` 是**两层结构**，之前"每封新建连接"的写法等于把这个机制整个丢掉了。
+
+| 原版成员 | 含义 | 本项目对应 |
+| --- | --- | --- |
+| `_池: ConcurrentDictionary<string, 主机池>` | key = `host + "\|" + helo`（小写） | `FastPool.pools`，`PoolKey()` 同格式 |
+| `_剩余: ConcurrentDictionary<SmtpClient,int>` | 每条连接剩余可发封数 | `FastPool.remain` |
+| `_每主机上限` | `Math.Clamp(参数>0?参数:10, 1, 500)` | `FastPoolOptions.PerHost` |
+| `_超时` | 默认 30000ms | `FastPoolOptions.Timeout` |
+| `_间隔` | `Math.Max(1, 特快轮换间隔)` | `FastPoolOptions.Quota` |
+| `_轮换: 代理轮换器` | 每条新连接取下一个代理；失败「弃当前会话」 | `FastPoolOptions.Rotator` / `OnFail` |
+| `主机池._槽: SemaphoreSlim` | 每主机并发闸门 | `hostPool.sem` |
+| `主机池._空闲: ConcurrentBag<SmtpClient>` | 空闲连接栈 | `hostPool.idle` |
+
+`借出(host, helo)`（IL）：
+
+```
+key = (host + "|" + helo).ToLowerInvariant()
+pool = _池.GetOrAdd(key, _ => new 主机池(_每主机上限))
+return pool.借出(this, host, helo, ct)
+```
+
+`新建(host, helo)`（IL）：`client.LocalDomain = helo` → `特快代理.连隧道(host, 25, 代理)` → `client.Connect(stream, ...)` → `_剩余[client] = _间隔`。
+
+`归还(key, client, ok)`（IL）：`!ok` 或连接已断、或 `--_剩余[client] <= 0` → 丢弃并 `TryRemove`，否则放进该主机池的空闲栈。
+
+**关键结论：「特快轮换间隔」是封数，不是时间** —— 一条直投连接发满 N 封就换新连接。默认 50。
+
+实现后行为（`internal/deliver/fastpool.go` + `engine.Frontend`）：
+
+| 场景 | 结果 |
+| --- | --- |
+| 同 (MX, HELO) 连发 3 封，配额充足 | 1 条连接（`TestFastPoolReuse`） |
+| 配额=2，连发 5 封 | 3 条连接（`TestFastPoolQuota`） |
+| 不同 HELO | 各自建连（`TestFastPoolSeparateByHELO`） |
+| 某封失败 | 该连接丢弃，下次重建（`TestFastPoolDiscardOnFailure`） |
+| 任务结束 | `Frontend.Close()` 关池 |
