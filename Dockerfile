@@ -1,5 +1,5 @@
 # 多阶段构建：静态编译，运行镜像只含两个二进制
-FROM golang:1.27-alpine AS build
+FROM golang:1.26-alpine AS build
 
 WORKDIR /src
 

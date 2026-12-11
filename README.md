@@ -47,7 +47,7 @@ internal/engine ── 本地 SMTP 前端（自签证书终止本地 TLS）
 
 ## 快速开始
 
-需要 Go 1.23+（开发环境实测 1.27.4），`CGO_ENABLED=0`。
+需要 Go 1.26+（开发环境实测 1.27.4），`CGO_ENABLED=0`。
 
 ```bash
 go build -o bin/xjweb ./cmd/web
