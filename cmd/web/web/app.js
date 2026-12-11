@@ -696,8 +696,8 @@ function renderTemplateEditor(t) {
 
   const body = `
     <div class="form-grid">
-      <label class="field"><span class="field-label">名称</span><input class="input" id="tp-name" value="${esc(t.name)}"></label>
-      <label class="field"><span class="field-label">主题</span><input class="input" id="tp-subject" value="${esc(t.subject)}"></label>
+      <label class="field"><span class="field-label">名称</span><input class="input" id="tp-name" value="${esc(t.name)}" placeholder="留空自动命名，如：春季促销"></label>
+      <label class="field"><span class="field-label">主题</span><input class="input" id="tp-subject" value="${esc(t.subject)}" placeholder="可先用变量占位，如：{subject_b64} 或 您好 {to_name}"></label>
       <label class="field"><span class="field-label">字符集</span>
         <select class="select" id="tp-charset">
           ${(state.meta.charsets || []).map((c) => `<option value="${esc(c.value)}" ${c.value.toUpperCase() === String(t.charset || 'UTF-8').toUpperCase() ? 'selected' : ''}>${esc(c.label)}</option>`).join('')}
@@ -730,8 +730,11 @@ function renderTemplateEditor(t) {
   el.scrollIntoView({ behavior: 'smooth', block: 'start' });
 
   $('#tp-save').addEventListener('click', async () => {
+    const rawName = $('#tp-name').value.trim();
     const payload = {
-      name: $('#tp-name').value.trim(), subject: $('#tp-subject').value,
+      // 名称留空时自动命名，避免列表里出现空白行
+      name: rawName || `未命名模板 ${new Date().toLocaleTimeString('zh-CN', { hour12: false })}`,
+      subject: $('#tp-subject').value,
       text_body: $('#tp-text').value, html_body: $('#tp-html').value,
       charset: $('#tp-charset').value || 'UTF-8',
       transfer_encoding: $('#tp-enc').value,

@@ -348,7 +348,7 @@ runSelfTest / startMockSMTP / dash
 | 主题与文件名 RFC2047 | `SMTP服务.构建邮件` | ✅ 按模板字符集编码，多字节字符集按 rune 分片（不切字符），ISO-2022-JP 整串编码 |
 | 正文按字符集转码 | 同上 | ✅ 先转码再 base64/qp/8bit，`Content-Type: charset=<规范名>` |
 | HTML 转纯文本 | `SMTP服务.Html转纯文本` | ✅ `deliver.HTMLToText`（去标签 + 解实体 + 保留换行） |
-| 模板校验 | `模板服务.校验` + 文案 | ✅ `internal/tplcheck`：主题空 / 正文空 / 字符集不支持 / 传输编码不支持 / 附件不存在；保存模板与开始任务前各校验一次 |
+| 模板校验 | `模板服务.校验` + 文案 | ✅ `internal/tplcheck`：**保存时只拦硬错误**（字符集 / 传输编码），**主题·正文·附件留空放到任务启动前拦**；名称留空自动命名 |
 | 导入编码探测 | `文件服务.探测编码` | ✅ `charset.Detect`（BOM → UTF-8 → GBK 回退）；新增 `POST /api/lists/{id}/recipients/upload`，前端收件人页支持「上传文件」 |
 | 界面字符集选择 | 模板页字段「编码」 | ✅ 模板编辑器改为下拉（12 种），传输编码下拉随 meta 下发 |
 

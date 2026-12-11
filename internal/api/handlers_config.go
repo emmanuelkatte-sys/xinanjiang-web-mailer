@@ -547,13 +547,17 @@ func (s *Server) handleSaveTemplate(w http.ResponseWriter, r *http.Request) {
 	if v := chi.URLParam(r, "id"); v != "" {
 		id, _ = strconv.ParseInt(v, 10, 64)
 	}
+	// 名称留空时自动命名（前端也会补，双保险）
+	if strings.TrimSpace(req.Name) == "" {
+		req.Name = "未命名模板 " + time.Now().Format("15:04:05")
+	}
 	tpl := store.Template{
 		ID: id, UserID: u.ID, Name: req.Name, Subject: req.Subject,
 		TextBody: req.TextBody, HTMLBody: req.HTMLBody, HTMLAsBody: req.HTMLAsBody,
 		Charset: req.Charset, TransferEncoding: req.TransferEncoding, HeadersJSON: string(hs),
 	}
-	// 原版模板服务.校验：主题 / 正文 / 字符集 / 传输编码
-	if msg := tplcheck.Validate(tpl, nil); msg != "" {
+	// 保存只拦硬错误；主题/正文为空留到开始任务时校验
+	if msg := tplcheck.ValidateForSave(tpl); msg != "" {
 		writeErr(w, http.StatusBadRequest, msg)
 		return
 	}

@@ -13,7 +13,25 @@ import (
 	"github.com/emmanuelkatte-sys/xinanjiang-web-mailer/internal/store"
 )
 
-// Validate 校验模板，返回第一条错误文案；通过时返回空串。
+// ValidateForSave 是「保存模板」时允许的校验范围。
+//
+// 只拦截会导致数据损坏的硬错误（字符集 / 传输编码不支持）；
+// 主题、正文、附件留空是正常的编辑中间态，放到任务启动时再拦。
+func ValidateForSave(t store.Template) string {
+	if !charset.IsSupported(t.Charset) {
+		cs := strings.TrimSpace(t.Charset)
+		if cs == "" {
+			cs = "(空)"
+		}
+		return fmt.Sprintf("不支持的字符集：%s", cs)
+	}
+	if !charset.IsSupportedTransfer(t.TransferEncoding) {
+		return fmt.Sprintf("不支持的传输编码：%s", t.TransferEncoding)
+	}
+	return ""
+}
+
+// Validate 是「开始任务前」的完整校验（对齐原版 模板服务.校验 的实际拦截点）。
 func Validate(t store.Template, attachments []store.Attachment) string {
 	if strings.TrimSpace(t.Subject) == "" {
 		return "邮件主题为空"

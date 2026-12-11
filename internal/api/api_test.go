@@ -477,21 +477,14 @@ func TestTaskRunEndToEnd(t *testing.T) {
 func TestTemplateValidationAndEncoding(t *testing.T) {
 	env := newEnv(t)
 
-	// 空主题
+	// 空模板必须能保存（编辑中间态），主题/正文留到任务启动时校验
 	res, data := env.do(t, "POST", "/api/templates", map[string]any{
-		"name": "空主题", "subject": "", "text_body": "b", "charset": "UTF-8",
+		"name": "空模板", "subject": "", "text_body": "", "html_body": "", "charset": "UTF-8",
 	})
-	if res.StatusCode != 400 || !bytes.Contains(data, []byte("邮件主题为空")) {
-		t.Fatalf("空主题校验不符：%d %s", res.StatusCode, data)
+	if res.StatusCode != 200 {
+		t.Fatalf("空模板应可保存：%d %s", res.StatusCode, data)
 	}
-	// 空正文
-	res, data = env.do(t, "POST", "/api/templates", map[string]any{
-		"name": "空正文", "subject": "s", "text_body": "", "html_body": "", "charset": "UTF-8",
-	})
-	if res.StatusCode != 400 || !bytes.Contains(data, []byte("邮件正文为空")) {
-		t.Fatalf("空正文校验不符：%d %s", res.StatusCode, data)
-	}
-	// 不支持字符集
+	// 不支持字符集仍应拒绝
 	res, data = env.do(t, "POST", "/api/templates", map[string]any{
 		"name": "坏字符集", "subject": "s", "text_body": "b", "charset": "utf-7",
 	})
