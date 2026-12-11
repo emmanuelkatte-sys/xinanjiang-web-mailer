@@ -356,7 +356,8 @@ func (d *Delivery) resolveTargets(ctx context.Context) ([]mxTarget, error) {
 	if domain == "" {
 		return nil, errors.New("无法确定收件域")
 	}
-	res := NewResolver(d.DNS).r
+	// 用封装后的解析器：无 MX 记录时按 RFC 5321 回退到域本身（隐式 MX）。
+	res := NewResolver(d.DNS)
 	mxs, err := res.LookupMX(ctx, domain)
 	if err != nil {
 		return nil, err
