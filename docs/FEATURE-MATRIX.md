@@ -1,0 +1,289 @@
+# 新安江发件器 · 全量功能矩阵（对照 Web 版实现）
+
+- 分析对象：`新安江发件器.exe`（SHA-256 `a81f1530…cf38fc`）→ 提取的 `新安江发件器.dll` + 内嵌资源 `japroxy.exe`
+- 证据来源（全部为本地只读静态分析产物，未执行样本）
+  - `inspect_managed_members`：101 类型 / 715 方法 / 440 字段 / 699 成员引用 / 3835 调用边 / 1374 字段访问
+  - `#US` 用户字符串：1365 条
+  - Go 载荷 `main` 包符号：58 个（`go_main_addresses_fixed.json`），伪代码 47 个函数
+  - 章节摘录：`_rea_work/report/ch8.md`
+- 本表用途：确认「原样本到底有哪些关键功能」，并逐项标出 Web 版（本仓库）的落地状态
+- 状态图例：**✅ 等价** · **🔶 增强** · **⚠️ 差异** · **❌ 缺失** · **➖ 不适用**
+
+---
+
+## 一、整体架构（从类型图还原）
+
+```
+WPF 应用（尼哥发件.App）
+ ├─ State.应用状态（单例）        持有：引擎/监控/性能/收件人/邮局/发送记录/设置/模板/邮件头文本
+ │    加载配置 / 解析邮件头 / 保存 SMTP·模板·邮件头·设置 / 全部保存 / 默认模板
+ ├─ Views.主界面 + 6 个页面       导航切换、窗口控制
+ ├─ Monitor.状态监控(41 方法)     计数、进度、速率、活跃线程、阶段耗时、运行时长
+ ├─ Monitor.性能监控(12 方法)     CPU% / 内存 MB（1 秒采样）
+ ├─ Core.任务管理器(32 方法)      工作循环、投递一次、写回结果、尝试回测、特快处理
+ │    ├─ Core.队列管理器          装载 / 出队 / 重新入队
+ │    ├─ Core.通道池              每账户一个「发件通道」，借出/归还
+ │    ├─ Core.账户池              单账户通道集合（每连接上限）
+ │    ├─ Core.账户轮换器          游标、可用判定、取下一个
+ │    ├─ Core.特快连接池          按 (HELO, 目标域) 复用 SMTP 连接
+ │    ├─ Core.主机池              单主机连接集合
+ │    └─ Core.代理轮换器          下一个代理串 / 弃当前会话
+ ├─ Services.SMTP服务             推断加密、构建邮件、定发件人、MessageId、X-Mailer
+ ├─ Services.发件通道             投递(、确保连接、断开、精简错误)
+ ├─ Services.特快通道             投递(走 sidecar)
+ ├─ Services.特快代理             释放 japroxy.exe、连隧道
+ ├─ Services.发送阶段             新建带追踪 / 重置 / 数据已发完
+ ├─ Services.变量服务 + 变量上下文
+ ├─ Services.模板服务             应用(渲染) / 校验
+ ├─ Services.DKIM签名             签名 / 头名 / 随机头子集 / 折行
+ ├─ Services.HELO生成             四模式 + 随机JP握手 + 文件名池
+ ├─ Services.HtmlFingerprintPerturber  干扰 / 实体变体 / EntityPattern 正则
+ ├─ Services.MX解析               自定义 DNS、查 MX
+ ├─ Services.SecurityAnalyzerHelper   GetJitteredDate / EvaluateThreatScore
+ ├─ Services.文件服务             四个 JSON、导入收件人/SMTP、导出未发送
+ ├─ Services.结果记录器           成功/失败/不存在三个文件 + 刷盘 + 完成
+ ├─ Services.编码服务             取编码 / 是否支持
+ ├─ Services.崩溃日志             写文件
+ ├─ Services.特快诊断             记录(连/发) / 重置 / 文本
+ └─ 记录器(MailKit IProtocolLogger)  LogConnect / LogClient / LogServer / 数据已发完
+```
+
+`japroxy.exe`（Go 1.27，uTLS v1.8.2）的 58 个符号：
+
+```
+main.main / serve / handleTunnel / relay / dialHandshake / reopen / utlsHandshake
+injectSession / ja3Full / capConn(Read/Write/Close/RemoteAddr/SetDeadline)
+dialSocks5 / parseProxy / readFull / readSMTP / oneline
+是无量子 / 记录无量子 / genSelfSigned
+runHammer / testSMTP / testSMTPDirect / checkStartTLS / runCaps
+runJPCheck / runHostsFile / runQuantumTest / testQuantumHost
+runSelfTest / startMockSMTP / dash
+```
+
+---
+
+## 二、功能域逐项对照
+
+### 1. 界面（7 个窗口 / 页面）
+
+| 原功能 | 证据 | Web 版 |
+| --- | --- | --- |
+| 主界面：进度、速率、活跃线程、阶段耗时、CPU、内存、运行时长、开始/暂停/继续 | `Views.主界面` + `状态监控` + `性能监控` | ✅ 概览页（CPU/内存除外，见 §3.9） |
+| 发送任务页：导入收件人、导出未发送、开始/暂停/停止、刷新、提示框 | `Views.发送任务页`（7 个事件） | ✅ |
+| SMTP 管理页：**搜索过滤**、**全选/全不选**、导入、启用/停用、删除、清空、**表格内联编辑**、**重排名称** | `Views.SMTP管理页`（19 方法） | ⚠️ 有导入/启用/删除/清空/测试；**缺搜索、全选、内联编辑、名称重排** |
+| 模板管理页：保存、添加/移除附件、**清空正文与附件（保留主题）** | `Views.模板管理页` | ⚠️ 有保存与附件；**缺"清空正文"一键操作** |
+| 邮件头页：保存 | `Views.邮件头页` | 🔶 表格 CRUD（更强） |
+| 特快设置页：保存、导入 HELO 域名文件 | `Views.特快设置页` | 🔶 拆成 设置/代理池/HELO 域名池/DKIM 四页 |
+| 设置页：保存 | `Views.设置页` | ✅ |
+| 自绘消息框：提示/确认（蓝按钮、红按钮、可拖动） | `Views.消息框` | ➖ 用浏览器 toast/confirm 替代 |
+| 窗口最小化/最大化/关闭/导航切换 | `Views.主界面` | ➖ 浏览器原生 |
+| 三层全局异常兜底：UI 线程 / 后台线程 / 未观察任务 | `App.OnStartup` + 文案 | ✅ recoverer + worker recover + slog（无"未观察任务"概念） |
+| 崩溃日志写文件 | `Services.崩溃日志` | ⚠️ 写 stdout 日志，未单独落崩溃文件 |
+
+### 2. 配置模型（4 个 JSON + 35 项设置）
+
+配置文件：`setting.json` / `smtp.json` / `template.json` / `header.json`（证据：文件名常量 + `文件服务`）
+
+`软件设置` 的 35 个属性（全部有 getter/setter，`Models.软件设置` 71 方法）：
+
+| 原属性 | 类型 | Web 版字段 | 状态 |
+| --- | --- | --- | --- |
+| 并发线程数 / 每邮局并发上限 / 间隔毫秒 | int | `concurrency` / `per_account_concurrency` / `interval_ms` | ✅ |
+| 重试次数 / 连接超时秒 / 连续失败停止 | int | `retries` / `connect_timeout_s` / `fail_threshold` | ✅ |
+| 发件人显示名 / 发件人用户名 / 发件人邮箱固定 / 发件人邮箱 | string/bool | 同名 | ✅ |
+| 回测启用 / 回测间隔封数 / 回测邮箱 | bool/int/string | 同名 | ✅ |
+| 发件模式（枚举）/ **特快模式(bool)** | enum/bool | `mode` | 🔶 合并为枚举 |
+| 特快启用代理 / 特快代理 / 特快轮换间隔 / 特快DNS | bool/string/int/string | 同名 | ✅ |
+| 特快HELO(string) / 特快HELO模式(enum) / **特快HELO模式序(int)** / 特快HELO文件 / 特快HELO后缀 | — | `fast_helo_mode` 等 | ⚠️ 无"模式序"绑定字段（Web 用字符串枚举） |
+| **特快TLS(bool)** | bool | `fast_tls`（无/SSL/StartTLS/自动） | 🔶 四态增强（原版只能开关） |
+| 特快DKIM / 特快DKIM_Wildcard | bool | 同名 | ✅ |
+| 头禁用_XMailer / MessageId / To / From / Date / Subject / XPriority / MimeVersion | 8×bool | `header_disable_mask` 位图 | ✅ |
+
+### 3. 数据模型
+
+| 模型 | 关键成员（证据） | Web 版 | 状态 |
+| --- | --- | --- | --- |
+| `SMTP账户`（43 方法） | 勾选、**标识**、名称、主机、端口、加密、用户名、密码、发件邮箱、发件人名称、**每连接上限**、发送上限、启用、已发送、失败数、状态、**本轮停用**、**连续失败次数**、记连续失败/清连续失败/**重置本轮**、取发件地址、**已达上限** | `smtp_accounts` | ⚠️ 缺 `本轮停用/重置本轮/每连接上限生效` |
+| `收件人`（24 方法） | 序号、邮箱、名称、**变量(Dictionary)**、**有变量**、状态、重试次数、最后错误、使用SMTP、耗时毫秒、已完成 | `task_items` | ⚠️ **缺收件人级自定义变量** |
+| `发送记录`（18 方法） | 序号、收件人、使用SMTP、状态、状态文本、耗时毫秒、时间 | `send_logs` | ✅ |
+| `邮件模板`（15 方法） | 名称、主题、正文、**HTML正文(bool)**、编码、传输编码、**附件(List<路径>)** | `templates` | 🔶 双正文（text+html）+ 附件 blob（更强） |
+| `邮件头项`（7 方法） | 启用、名、值 | `header_items` | ✅ |
+| `任务状态`/`发送状态`/`加密方式`/`HELO模式`/`发件模式` | 枚举 | 中文字符串枚举 | ✅ |
+
+### 4. 调度内核（`任务管理器` 32 方法）
+
+| 原方法 | 语义 | Web 版 | 状态 |
+| --- | --- | --- | --- |
+| 开始/暂停/继续/停止/请求停止/收尾 | 任务生命周期 | `Dispatcher.Start/Pause/Resume/Stop` | ✅ |
+| 工作循环 | 取任务→投递→写回 | `run()` 主循环 | ✅ |
+| 投递一次 / 特快处理一封 / 特快投递一次 | 单封执行 | `runner.process` | ✅ |
+| 写回结果 / 写回结果特快 | 落状态 | `finish()` | ✅ |
+| 尝试回测 | 每 N 封回测 | `backtest()` | ✅ |
+| 拆分邮箱 / 域名部分 | 地址解析 | `splitEmail` | ✅ |
+| 固定排序(MimeMessage) | **头的固定顺序**（From/To/Subject/Date/Message-ID…） | ⚠️ 未固定顺序，按构造顺序输出 |
+| 取线程HELO / 取线程握手域 | 每线程独立 HELO/握手域 | ⚠️ 每封生成，无"线程级"固定 |
+| 生成随机MID | Message-ID | ✅ |
+| 渲染邮件头 | 头列表渲染 | ✅ |
+| 新建记录 | 记录对象 | ✅ |
+| 状态变化 / 记录产生（事件） | UI 订阅 | ✅ SSE |
+
+### 5. 邮局通道（通道池 / 账户池 / 轮换器）
+
+| 原能力 | 证据 | Web 版 | 状态 |
+| --- | --- | --- | --- |
+| 每账户一个长连接「发件通道」，`确保连接`/`断开`/`精简错误` | `Services.发件通道` + `Core.通道池` | 每封新建连接 | ⚠️ **无连接复用** |
+| **每连接上限**（发 N 封后重连） | `SMTP账户.每连接上限` + `账户池` | 仅存字段 | ❌ **未生效** |
+| 发送上限 + 已达上限 | `SMTP账户.发送上限/已达上限` | `send_limit` 判定 | ✅ |
+| 连续失败计数 + 本轮停用 + 重置本轮 | `连续失败次数/记连续失败/重置本轮` | `fail_count` 累计 + 达阈值停用 | ⚠️ 无"本轮"概念（每轮开始重置） |
+| 账户轮换（游标 + 可用判定） | `Core.账户轮换器` | `accountPool` 轮询 + 并发上限 | ✅ |
+| 加密推断 | `SMTP服务.推断加密` → `SecureSocketOptions` | `normalizeTLSMode` | ✅ |
+| 错误精简为单行 | `精简错误` + 单行 helper | `trimTo` + 单行 | ✅ |
+
+### 6. 特快通道（MX 直投）
+
+| 原能力 | 证据 | Web 版 | 状态 |
+| --- | --- | --- | --- |
+| sidecar 释放 + 启动 + 读 `LISTEN <port>` | `特快代理.释放Exe/确保运行`、文案"无法启动 japroxy sidecar""japroxy 未报告端口""缺少内嵌资源" | `engine.Frontend` 进程内起前端，打印 `LISTEN <port>` | 🔶 语义等价（可选独立进程） |
+| 隧道转发（本地连接 → 目标 MX） | `特快代理.连隧道` + `main.handleTunnel/relay` | SMTP 前端（不是通用隧道） | ✅ 效果等价 |
+| 连接复用（按 HELO+目标域） | `Core.特快连接池` + `主机池` | 每封新建 | ⚠️ **无复用** |
+| 每任务/主机并发上限 | `特快连接池(设置, i4, i4)` | 全局并发 + 限速 | ⚠️ 无按主机配额 |
+| 自定义 DNS | `MX解析.配置DNS/查MX` | `deliver.Resolver` | ✅ |
+| 全部 MX 尝试 | 文案"全部 MX 连接失败" | `resolveTarget` 只取优先级最高一条 | ⚠️ **只试首选 MX，未逐个回退** |
+| 特快诊断（连/发计数 + 文本） | `Services.特快诊断` | 明细日志（stage/mx/ja3/耗时） | 🔶 更细 |
+
+### 7. TLS / 指纹（japroxy 内部）
+
+| 原能力 | 符号证据 | Web 版 | 状态 |
+| --- | --- | --- | --- |
+| uTLS 握手（GREASE） | `main.utlsHandshake` | `deliver.HandshakeConn` | ✅ |
+| 计算 JA3 | `main.ja3Full` + `capConn.Write`（捕获 ClientHello 字节） | 直接读 `HandshakeState.Hello.Raw` 解析 | 🔶 更干净 |
+| **TLS session 注入/复用** | `main.injectSession` | 无 | ❌ **缺失** |
+| 断线重开 | `main.reopen` | 无（每封新连接） | ⚠️ 由重试替代 |
+| 运行时自签证书（本地段） | `main.genSelfSigned` | `deliver.GenerateSelfSigned` + `CertSource`（可每连接重取） | 🔶 更强（可配） |
+| 量子 TLS 探测与降级记录 | `main.是无量子/记录无量子`、`-quantumtest` | `probe.QuantumTest`（只测不降级） | ⚠️ 无"协商失败后降级重试" |
+
+### 8. 规避层
+
+| 原能力 | 证据 | Web 版 | 状态 |
+| --- | --- | --- | --- |
+| 8 个头按位禁用 | `头禁用_*` | `header_disable_mask` | ✅ |
+| 构建时跳过非保留头 + `是保留头` 判定 | `SMTP服务.是保留头` | `header.ApplyMask` + From 兜底 | ✅ |
+| 随机 X-Mailer | `SMTP服务.生成XMailer` | ⚠️ 未生成 X-Mailer（仅可禁用） | ❌ 缺"随机 X-Mailer 值" |
+| 随机 MessageId 域 | `生成MessageId(域名)` | 用发件域 | ✅ |
+| **Date 时间抖动** | `SecurityAnalyzerHelper.GetJitteredDate` | 用 `time.Now()` | ❌ **缺失** |
+| DKIM rsa-sha256 | `DKIM签名.签名(msg, domain, selector, wildcard)` | `dkim.Signer.Sign` | ✅ |
+| **DKIM 随机头子集** | `DKIM签名.随机头子集` | 固定 `h=` 列表 | ❌ **缺失** |
+| DKIM 头值折行 | `折行(string, i4)` | `foldValue` | ✅ |
+| HTML 指纹扰动（零宽/注释/空白） | `HtmlFingerprintPerturber.干扰` | `deliver.PerturbHTML` | ✅ |
+| **HTML 实体变体**（`&#x41;` 形式替换） | `实体变体` + `EntityPattern` 正则 | 无 | ❌ **缺失** |
+| HELO 四模式 + 后缀 | `HELO生成.生成/规范后缀/造域名主体/文件有域名/取文件域名` | `helo.Generator` | ✅ |
+| 真域名池（日本站点） | #US 中 350+ 域名 | `helo.realDomains` 只有 22 个 | ⚠️ **池太小** |
+| 随机 JP 握手域 | `HELO生成.随机JP握手` | 从池随机 | ✅ |
+| SOCKS5 代理轮换 | `Core.代理轮换器` + `main.dialSocks5/parseProxy` | `deliver.Dialer` + 代理池 | ✅ |
+| 丢弃当前代理会话 | `代理轮换器.弃当前会话` | 失败计数 + 停用 | ⚠️ 无"立即弃用本次会话" |
+
+### 9. 监控与指标
+
+| 原指标 | 证据 | Web 版 | 状态 |
+| --- | --- | --- | --- |
+| 总数/成功/失败/不存在/发送中/累计发送/回测成功/待发 | `状态监控` 41 方法 | `Counters` | ✅ |
+| 已处理/进度/进度文本 | 同上 | `applyCounters` | ✅ |
+| 速率每分钟/每秒（滑动窗口） | 同上 | `RateMeter` | ✅ |
+| 活跃线程（线程启动/结束） | 同上 | `active` 计数 | ✅ |
+| 阶段耗时 / 运行时长 | 同上 | 运行时长有，**阶段耗时无** | ⚠️ |
+| **CPU% / 内存 MB** | `性能监控`（1s 采样） | 无 | ❌ **缺失** |
+
+### 10. 模板与变量
+
+| 原能力 | 证据 | Web 版 | 状态 |
+| --- | --- | --- | --- |
+| 三套语法：竖线选择 / 花括号 / 美元号 | `变量服务.替换/解析` | 四种写法 `{x}` `${x}` `$x` `{{x}}` + `{a\|b}` | ✅ |
+| **约 110 个变量名** | #US 变量清单（见附录） | 38 个（报告表 14 全量） | ❌ **缺 ~70 个** |
+| 收件人级变量覆盖 | `收件人.变量` + `变量服务.取变量` | 无 | ❌ **缺失** |
+| 名字/姓氏/日名/日姓池 | #US 数百个英文与日文名字 | 各 16–20 个 | ⚠️ 池偏小 |
+| 随机用户名/真人姓名 | `随机用户名` / `真人姓名` | `random_username` / `random_fullname` | ✅ |
+| Base64 变量 | `B64`（sender_name_b64 / subject_b64） | 同名 | ✅ |
+| RFC 日期 / 时间戳 | `RFC日期` | `date` / `timestamp` / `datetime` | ✅ |
+| 本机/远端 IP、MX 主机 | `取本机IP` / `解析IP` / `mx_host` | 有 mx_host/smtp_ip，**无本地 IP** | ⚠️ |
+| 模板校验（主题空/正文空/字符集/附件不存在） | `模板服务.校验` + 文案 | 名称必填；主题/正文空可发 | ⚠️ **缺空主题/正文/字符集校验** |
+| HTML 转纯文本 | `SMTP服务.Html转纯文本` | 无（双正文各自发送） | ⚠️ |
+| 传输编码选择 | `取传输编码(string, bool)` | base64/qp/8bit 手选 | ✅ |
+| MIME 边界随机 | `gomail边界` / `boundary` | `randomBoundary` | ✅ |
+
+### 11. 结果与导出
+
+| 原能力 | 证据 | Web 版 | 状态 |
+| --- | --- | --- | --- |
+| 成功/失败/550不存在 三文件 | `结果记录器.成功路径/失败路径/不存在路径` + 文案 | 五类导出（含未发送、错误日志） | 🔶 |
+| 批量刷盘 + 完成 | `刷盘/完成/Dispose` | 逐条入库 + 导出时生成 | 🔶 更可靠 |
+| 导出未发送（并提示数量） | `导出未发送` + "已导出 N 个" | 导出 `未发送.txt` | ✅ |
+| 错误日志.txt | 文案 | ✅ | ✅ |
+| 导入收件人：行格式解析、去尖括号、编码探测 | `导入收件人` / `去尖括号` / `探测编码` | 去尖括号 + 邮箱,姓名；**无编码探测**（GBK 文本会乱码） | ⚠️ |
+| 导入 SMTP：去重 | `导入SMTP` + 新增/跳过文案 | ✅ | ✅ |
+
+### 12. 探测器（japroxy CLI）
+
+| 模式 | 符号证据 | Web 版 | 状态 |
+| --- | --- | --- | --- |
+| `-listen` | `main.serve/handleTunnel` | `engine.Frontend.Listen` | ✅ |
+| `-hammer` | `runHammer` | ✅ | ✅ |
+| `-direct` | `testSMTPDirect` | ✅ | ✅ |
+| `-caps` | `runCaps` | ✅ | ✅ |
+| `-jpcheck` | `runJPCheck/checkStartTLS` | ✅ | ✅ |
+| `-hostsfile` | `runHostsFile` | ✅ | ✅ |
+| `-quantumtest` | `runQuantumTest/testQuantumHost` | ✅ | ✅ |
+| `-selftest` | `runSelfTest/startMockSMTP` | ✅ | ✅ |
+| `-proxy` | `parseProxy/dialSocks5` | ✅ | ✅ |
+| 输出横线分隔 | `main.dash` | ✅ | ✅ |
+
+---
+
+## 三、关键缺口（按影响排序）
+
+### P0 — 影响投递效果
+
+1. **模板变量少 70 个**（附录有全表）。日期时间组件（`year` `month` `day` `hour` `minute` `second` `weekday` `timezone`）、ID 族（`session_id` `request_id` `trace_id` `queue_id` `msgid`）、地址族（`envelope_from` `envelope_to` `return_path` `mail_from` `rcpt_to`）、`local_ip` `hostname` `fqdn` 等全部缺失。
+2. **收件人级自定义变量**：原版每个收件人可带 `Dictionary<string,string>`，模板里 `{变量名}` 逐人替换。这是做个性化群发的基础能力。
+3. **只试首选 MX**：原版会逐个尝试所有 MX（文案"全部 MX 连接失败"）。我们只连优先级最高的一条，首选挂了就失败。
+4. **DKIM 随机头子集**：原版每次从候选头里随机挑一组签名，降低签名集合指纹稳定性。
+
+### P1 — 规避层细节
+
+5. **Date 抖动**（`GetJitteredDate`）：Date 头时间做随机偏移，避免"同一秒批量"特征。
+6. **HTML 实体变体**：把可见字符替换成 `&#xNN;` 实体，比零宽字符更不易被抽取文本比对。
+7. **随机 X-Mailer 值**：原版会生成随机 X-Mailer（我们只能禁用）。
+8. **真域名池 22 vs 350+**：HELO 随机真域名的多样性差距明显。
+9. **TLS session 注入**（`injectSession`）：复用 session ticket，减少完整握手特征。
+10. **量子 TLS 降级重试**：探测到不支持时自动降级，而不是直接失败。
+
+### P2 — 吞吐与稳定性
+
+11. **连接复用**：通道池（邮局）+ 特快连接池（直投）都按目标域复用连接，我们每封新建，握手开销翻倍。
+12. **每连接上限生效**：原版发 N 封后主动重连（降低单连接异常风险），我们存了字段没用。
+13. **本轮停用/重置本轮**：失败计数按轮重置，避免历史失败永久拖累账户。
+14. **CPU / 内存监控**。
+15. **阶段耗时**（当前只记录整封耗时）。
+
+### P3 — 界面与管理
+
+16. SMTP 页：搜索过滤、全选/全不选、表格内联编辑、名称重排。
+17. 模板页：一键"清空正文与附件（保留主题）"。
+18. 导入收件人时的**编码探测**（GBK/UTF-8 自动识别）。
+19. 模板校验：空主题、空正文、不支持的字符集、附件不存在。
+20. 崩溃日志单独落文件。
+
+---
+
+## 附录：模板变量全表（从 #US 提取，共 110 个）
+
+**已实现（38）**：`sender` `sender_name` `sender_name_b64` `from_name` `from_name_b64` `sender_email` `from_email` `sender_domain` `from_domain` `sender_localpart` `sender_user` `random_username` `to_email` `to_name` `to_domain` `reply_to` `subject` `subject_b64` `helo` `ehlo` `mx_domain` `mx_host` `smtp_ip` `random` `random_id` `random_uuid` `random_token` `random_hex` `random_number` `random_text` `random_alnum` `random_upper` `random_upper_alnum` `random_lower` `random_lower_alnum` `attachment` `attachment_name`（+ 自加 `date` `timestamp` `datetime` `seq` `batch_id` `mail_id` `message_id` `charset`）
+
+**未实现（72）**：
+
+- 地址与信封：`envelope_from` `envelope_to` `return_path` `mail_from` `rcpt_to` `recipient_email` `recipient_name` `recipient_user` `recipient_domain` `recipient_localpart`
+- 正文与 MIME：`body` `text` `html` `content` `content_type` `content_transfer_encoding` `encoding` `charset`(已有) `boundary` `mime_boundary` `filename`
+- 标识族：`message_id`(已有) `msgid` `uuid` `guid` `session_id` `request_id` `trace_id` `queue_id` `task_id` `id` `index` `sequence` `counter` `number_random`
+- 主机与网络：`hostname` `fqdn` `server_hostname` `server_ip` `remote_ip` `local_ip` `ip`
+- 人名池：`person_name` `first_name` `last_name` `username` `username_random`
+- 时间组件：`mail_date` `rfc_date` `rfc2822_date` `timestamp`(已有) `unix_timestamp` `date`(已有) `time` `year` `yyyy` `month` `mm` `day` `dd` `hour` `minute` `second` `ss` `weekday` `timezone` `datetime`(已有)
+- 其他：`threatscore` `city` `country` `company` `address` `phone`
