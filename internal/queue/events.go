@@ -19,6 +19,7 @@ type Event struct {
 	RatePerSecond  float64        `json:"rate_per_second"`
 	ActiveThreads  int            `json:"active_threads"`
 	StageElapsedMS int64          `json:"stage_elapsed_ms"`
+	LastMS         int64          `json:"last_ms"`
 	RunSeconds     int64          `json:"run_seconds"`
 	Message        string         `json:"message,omitempty"`
 	At             int64          `json:"at"`

@@ -47,6 +47,7 @@ type runState struct {
 	started   time.Time
 	done      chan struct{}
 	lastEvent atomic.Int64
+	lastMS    atomic.Int64
 }
 
 // Start 启动任务。任务必须处于 空闲 / 已暂停 / 已停止。
@@ -222,6 +223,11 @@ func (d *Dispatcher) run(ctx context.Context, st *runState) {
 		pool = newAccountPool(accounts, settings.PerAccountConcurrency)
 	}
 
+	// 对齐原版「重置本轮」：新任务开始时恢复上一轮被自动停用的账户。
+	if err := d.db.ResetRound(ctx, task.UserID); err != nil {
+		_ = d.db.SetTaskError(ctx, st.taskID, "重置账户本轮状态失败："+err.Error())
+	}
+
 	_ = d.db.SetTaskState(ctx, st.taskID, config.TaskRunning)
 	d.publish(st, task, config.TaskRunning, "")
 
@@ -274,7 +280,9 @@ func (d *Dispatcher) run(ctx context.Context, st *runState) {
 							fmt.Sprintf("内部错误：%v", rec), "", nil)
 					}
 				}()
+				t0 := time.Now()
 				ok := runner.process(ctx, it)
+				st.lastMS.Store(time.Since(t0).Milliseconds())
 				st.meter.Mark()
 				if ok {
 					successSinceBacktest++
@@ -327,6 +335,7 @@ func (d *Dispatcher) publishProgress(st *runState, task store.Task) {
 		ActiveThreads:  int(st.active.Load()),
 		StageElapsedMS: time.Since(st.started).Milliseconds(),
 		RunSeconds:     int64(time.Since(st.started).Seconds()),
+		LastMS:         st.lastMS.Load(),
 		At:             time.Now().Unix(),
 	})
 }

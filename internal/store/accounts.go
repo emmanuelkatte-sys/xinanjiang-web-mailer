@@ -168,11 +168,14 @@ func (d *DB) ClearAccounts(ctx context.Context, userID int64) (int64, error) {
 	return res.RowsAffected()
 }
 
-// MarkAccountResult 更新账户成功/失败计数，达阈值自动停用。
+// MarkAccountResult 更新账户成功/失败计数，达阈值在本轮停用。
+//
+// 对齐原版 SMTP账户：连续失败达阈值只做「本轮停用」（round_disabled=1），
+// 下一轮（新任务）由 ResetRound 恢复，不因历史失败永久拖累账户。
 func (d *DB) MarkAccountResult(ctx context.Context, id int64, ok bool, failThreshold int) error {
 	if ok {
 		_, err := d.sql.ExecContext(ctx,
-			`UPDATE smtp_accounts SET sent_count = sent_count + 1, fail_count = 0 WHERE id = ?`, id)
+			`UPDATE smtp_accounts SET sent_count = sent_count + 1, round_sent = round_sent + 1, fail_count = 0 WHERE id = ?`, id)
 		return err
 	}
 	if failThreshold <= 0 {
@@ -181,8 +184,23 @@ func (d *DB) MarkAccountResult(ctx context.Context, id int64, ok bool, failThres
 	_, err := d.sql.ExecContext(ctx, `
 		UPDATE smtp_accounts
 		SET fail_count = fail_count + 1,
-		    enabled = CASE WHEN fail_count + 1 >= ? THEN 0 ELSE enabled END
-		WHERE id = ?`, failThreshold, id)
+		    enabled = CASE WHEN fail_count + 1 >= ? THEN 0 ELSE enabled END,
+		    round_disabled = CASE WHEN fail_count + 1 >= ? THEN 1 ELSE round_disabled END
+		WHERE id = ?`, failThreshold, failThreshold, id)
+	return err
+}
+
+// ResetRound 在每个任务开始时重置「本轮」状态。
+//
+// 只恢复由本轮失败停用的账户（round_disabled=1），手动停用的不受影响。
+func (d *DB) ResetRound(ctx context.Context, userID int64) error {
+	_, err := d.sql.ExecContext(ctx, `
+		UPDATE smtp_accounts
+		SET enabled = CASE WHEN round_disabled = 1 THEN 1 ELSE enabled END,
+		    round_disabled = 0,
+		    round_sent = 0,
+		    fail_count = 0
+		WHERE user_id = ?`, userID)
 	return err
 }
 

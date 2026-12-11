@@ -287,6 +287,25 @@ async function route() {
 
 function closeSSE() {
   if (state.sse) { state.sse.close(); state.sse = null; }
+  stopMonitor();
+}
+
+function stopMonitor() {
+  if (state.monTimer) { clearInterval(state.monTimer); state.monTimer = null; }
+}
+
+// 启动进程指标轮询（对齐原版 性能监控：CPU% / 内存 MB）
+function startMonitor() {
+  stopMonitor();
+  const tick = async () => {
+    try {
+      const m = await api('/monitor');
+      setText('m-cpu', (m.cpu_percent ?? 0).toFixed(1) + '%');
+      setText('m-mem', (m.mem_mb ?? 0).toFixed(0) + ' MB');
+    } catch (_) { /* 忽略瞬时失败 */ }
+  };
+  tick();
+  state.monTimer = setInterval(tick, 2000);
 }
 
 /* ══ 概览 ══════════════════════════════════════════════════════════════ */
@@ -354,7 +373,10 @@ function renderOverview(sum) {
           ${metric('速率 / 分', '—', { id: 'm-rate-min', small: true })}
           ${metric('速率 / 秒', '—', { id: 'm-rate-sec', small: true })}
           ${metric('活跃线程', '—', { id: 'm-threads', small: true })}
+          ${metric('阶段耗时', '—', { id: 'm-stage', small: true })}
           ${metric('运行时长', '—', { id: 'm-run-sec', small: true })}
+          ${metric('CPU', '—', { id: 'm-cpu', small: true })}
+          ${metric('内存', '—', { id: 'm-mem', small: true })}
         </div>
       `)}
       ${card('最近投递明细', `${(sum.recent || []).length} 条`, logs
@@ -415,6 +437,7 @@ function applyEvent(e) {
   setText('m-rate-sec', e.rate_per_second ?? '—');
   setText('m-threads', e.active_threads ?? '—');
   setText('m-run-sec', (e.run_seconds || 0) + 's');
+  if (e.last_ms) setText('m-stage', e.last_ms + 'ms');
   if (e.state) {
     const p = document.getElementById('state-pill');
     if (p) p.outerHTML = `<span id="state-pill">${statePill(e.state)}</span>`;

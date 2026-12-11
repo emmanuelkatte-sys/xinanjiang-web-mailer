@@ -14,6 +14,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 
+	"github.com/emmanuelkatte-sys/xinanjiang-web-mailer/internal/monitor"
 	"github.com/emmanuelkatte-sys/xinanjiang-web-mailer/internal/queue"
 	"github.com/emmanuelkatte-sys/xinanjiang-web-mailer/internal/store"
 )
@@ -134,6 +135,7 @@ func (s *Server) Routes() http.Handler {
 			r.Post("/users/{id}/disabled", s.handleSetUserDisabled)
 
 			r.Get("/meta", s.handleMeta)
+			r.Get("/monitor", s.handleMonitor)
 		})
 	})
 
@@ -181,6 +183,17 @@ func readJSON(r *http.Request, v any) error {
 // handleHealth 是免鉴权探活。
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true, "version": s.Version, "at": time.Now().Unix()})
+}
+
+// handleMonitor 返回进程级 CPU / 内存采样（对齐原版 性能监控）。
+func (s *Server) handleMonitor(w http.ResponseWriter, r *http.Request) {
+	sample := monitor.Read()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"cpu_percent": sample.CPUPercent,
+		"mem_mb":      sample.MemMB,
+		"uptime_s":    monitor.UptimeSeconds(),
+		"at":          sample.At,
+	})
 }
 
 // handleMeta 返回枚举与静态常量，供前端渲染表单。
