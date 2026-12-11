@@ -548,6 +548,37 @@ function renderTemplateEditor(t) {
 
 // ── SMTP 管理 ──
 
+function renderProbeResult(res) {
+  const badge = res.ok ? '<span class="badge ok">可用</span>' : '<span class="badge err">不可用</span>';
+  const steps = (res.steps || []).map((s) => `<tr>
+      <td>${esc(s.name)}</td>
+      <td>${s.ok ? '<span class="ok">OK</span>' : '<span class="err">失败</span>'}</td>
+      <td>${s.ms ?? 0}ms</td>
+      <td class="wrap">${esc(s.detail)}</td></tr>`).join('');
+  const meta = [
+    ['服务器问候', res.banner],
+    ['TLS', res.tls_version],
+    ['加密套件', res.cipher],
+    ['JA3', res.ja3],
+    ['指纹档位', res.profile],
+    ['证书主体', res.cert_subject],
+    ['证书签发者', res.cert_issuer],
+    ['证书到期', res.cert_not_after],
+    ['总耗时', (res.elapsed_ms ?? 0) + 'ms'],
+  ].filter(([, v]) => v).map(([k, v]) => `<div class="metric"><div class="k">${esc(k)}</div><div class="v" style="font-size:13px;word-break:break-all">${esc(v)}</div></div>`).join('');
+
+  return `<div class="card">
+    <div class="card-head"><h3 style="margin:0">连接自检 ${badge}</h3>
+      <span class="muted">只验证连接与认证，不发送任何邮件</span></div>
+    ${res.error ? `<p class="err">${esc(res.error)}</p>` : ''}
+    <div class="table-wrap"><table>
+      <thead><tr><th>步骤</th><th>结果</th><th>耗时</th><th class="wrap">详情</th></tr></thead>
+      <tbody>${steps}</tbody></table></div>
+    ${meta ? `<div class="metrics" style="margin-top:12px">${meta}</div>` : ''}
+    ${(res.caps || []).length ? `<p class="hint" style="margin-top:10px">EHLO 能力：${res.caps.map(esc).join(' · ')}</p>` : ''}
+  </div>`;
+}
+
 async function viewSMTP() {
   const { accounts } = await api('/smtp-accounts');
   $('#view').innerHTML = `
@@ -562,15 +593,32 @@ async function viewSMTP() {
       </div></div>
     <p class="hint">导入格式（每行）：host:port|用户名|密码|发件邮箱；或 用户名:密码@host:port；同「主机+用户名」自动去重。</p>
     <div class="table-wrap"><table>
-      <thead><tr><th><input type="checkbox" id="s-all"></th><th>#</th><th>名称</th><th>主机</th><th>端口</th><th>加密</th><th>用户名</th><th>发件邮箱</th><th>已发</th><th>失败</th><th>状态</th></tr></thead>
+      <thead><tr><th><input type="checkbox" id="s-all"></th><th>#</th><th>名称</th><th>主机</th><th>端口</th><th>加密</th><th>用户名</th><th>发件邮箱</th><th>已发</th><th>失败</th><th>状态</th><th>操作</th></tr></thead>
       <tbody>${accounts.map((a) => `<tr>
         <td><input type="checkbox" class="s-pick" value="${a.id}"></td>
         <td>${a.id}</td><td>${esc(a.name)}</td><td>${esc(a.host)}</td><td>${a.port}</td><td>${esc(a.encryption)}</td>
         <td>${esc(a.username)}</td><td>${esc(a.from_email)}</td><td>${a.sent_count}</td><td>${a.fail_count}</td>
         <td><span class="badge ${a.enabled ? 'ok' : 'warn'}">${a.enabled ? '启用' : a.fail_count + ' 次·已停用'}</span></td>
-      </tr>`).join('') || '<tr><td colspan="11" class="muted">暂无邮局</td></tr>'}
+        <td class="row"><button class="small ghost" data-test="${a.id}">测试</button>
+        <button class="small ghost" data-reset="${a.id}">复位计数</button></td>
+      </tr>`).join('') || '<tr><td colspan="12" class="muted">暂无邮局</td></tr>'}
       </tbody></table></div>
-  </div>`;
+  </div>
+
+  <div class="card">
+    <div class="card-head"><h3 style="margin:0">快速试连（不保存、不发信）</h3></div>
+    <div class="grid">
+      <label class="field">主机<input id="p-host" placeholder="smtp.example.com"></label>
+      <label class="field">端口<input id="p-port" type="number" value="587"></label>
+      <label class="field">加密<select id="p-enc">
+        ${['StartTLS', 'SSL', '自动', '无'].map((x) => `<option>${x}</option>`).join('')}</select></label>
+      <label class="field">用户名（可留空，仅测连通）<input id="p-user" placeholder="可选"></label>
+      <label class="field">密码（可留空）<input id="p-pass" type="password" placeholder="可选"></label>
+    </div>
+    <div class="row" style="margin-top:12px"><button id="p-run">开始试连</button>
+      <span class="hint">只执行 TCP → EHLO → STARTTLS →（有凭据时）AUTH → QUIT</span></div>
+  </div>
+  <div id="smtp-test"></div>`;
 
   $('#s-all').addEventListener('change', (e) => {
     $$('.s-pick').forEach((c) => { c.checked = e.target.checked; });
@@ -587,7 +635,7 @@ async function viewSMTP() {
   });
   $('#s-toggle').addEventListener('click', async () => {
     const ids = picked();
-    if (!ids.length) return toast('请先勾选要删除的邮局', true);
+    if (!ids.length) return toast('请先勾选邮局', true);
     await api('/smtp-accounts/toggle', { method: 'POST', body: { ids, enabled: true } });
     toast('已启用勾选邮局');
     route();
@@ -609,6 +657,50 @@ async function viewSMTP() {
       toast('已清空');
       route();
     } catch (err) { toast(err.message, true); }
+  });
+
+  $$('[data-test]').forEach((b) => b.addEventListener('click', async () => {
+    const id = b.dataset.test;
+    b.disabled = true;
+    b.textContent = '测试中…';
+    try {
+      const res = await api(`/smtp-accounts/${id}/test`, { method: 'POST' });
+      $('#smtp-test').innerHTML = renderProbeResult(res);
+      toast(res.ok ? '连接自检通过' : '连接自检失败：' + (res.error || '见详情'), !res.ok);
+    } catch (err) {
+      toast(err.message, true);
+    } finally {
+      b.disabled = false;
+      b.textContent = '测试';
+    }
+  }));
+
+  $$('[data-reset]').forEach((b) => b.addEventListener('click', async () => {
+    await api('/smtp-accounts/reset', { method: 'POST', body: { ids: [Number(b.dataset.reset)] } });
+    toast('失败计数已清零并重新启用');
+    route();
+  }));
+
+  $('#p-run').addEventListener('click', async () => {
+    const host = $('#p-host').value.trim();
+    if (!host) return toast('请填写主机', true);
+    const btn = $('#p-run');
+    btn.disabled = true; btn.textContent = '试连中…';
+    try {
+      const res = await api('/relay-probe', {
+        method: 'POST',
+        body: {
+          host, port: Number($('#p-port').value) || 587, encryption: $('#p-enc').value,
+          username: $('#p-user').value.trim(), password: $('#p-pass').value,
+        },
+      });
+      $('#smtp-test').innerHTML = renderProbeResult(res);
+      toast(res.ok ? '试连通过' : '试连失败：' + (res.error || '见详情'), !res.ok);
+    } catch (err) {
+      toast(err.message, true);
+    } finally {
+      btn.disabled = false; btn.textContent = '开始试连';
+    }
   });
 }
 

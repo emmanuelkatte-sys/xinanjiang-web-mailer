@@ -234,6 +234,38 @@ node scripts/uidbg.mjs http://127.0.0.1:8080 debug/shots
 > PowerShell 调 API 发中文时要用 UTF-8 字节（`[Text.Encoding]::UTF8.GetBytes($json)`），
 > 否则中文会被编成 `?`。浏览器 fetch 无此问题。详见 `docs/DEBUG-REPORT.md`。
 
+## 在 Windows 真实使用
+
+```bat
+:: 双击启动（首次会自动编译），或手动：
+set XJ_ADMIN_PASSWORD=换成你的密码
+bin\xjweb.exe -addr 127.0.0.1:18080 -data data
+```
+
+`scripts\start-web.bat` 已封装同样的命令，并在缺密码时提示。
+
+**真实发一封**（用自己的 SMTP 账户，走完整业务链路）：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\realtest.ps1 `
+  -SmtpHost smtp.qq.com -SmtpPort 465 -Encryption SSL `
+  -SmtpUser you@qq.com -SmtpPass "授权码" -To you@example.com
+```
+
+先只验连接、不发信：
+
+```powershell
+... 同上 ... -DryRun
+```
+
+- Gmail 需要「应用专用密码」，QQ/163 需要「授权码」——不是网页登录密码。
+- `auth` 阶段失败基本都是这个原因。
+- 脚本会新建独立的收件人列表与任务，不动你已有数据。
+- 也可以在界面里操作：「SMTP 管理 → 测试」按钮做同样的分步自检。
+
+**真实环境实测结论**（本机）：DNS 正常、587/465 中继可用、**出站 25 被封**，
+因此特快直投需要换出口。详见 `docs/REAL-NETWORK.md`。
+
 ## 部署
 
 ```bash
@@ -249,7 +281,9 @@ data/master.key      落库加密主密钥（0600，勿入版本库）
 
 ## 运行边界（技术事实）
 
-- **出站 25 端口**：直投依赖它，多数云主机默认封禁，需开工单或换出口。
+- **出站 25 端口**：直投依赖它，多数云主机默认封禁。**本机实测已封**（TCP 可连但读不到 banner），
+  因此特快模式需要换出口（云厂商开工单 / 未封 25 的 VPS / 允许 25 的 SOCKS5 出口）。
+  判定方法：`bin/xjengine.exe -caps gmail.com -timeout 12`，看到 `ok=true` 才算放行。详见 `docs/REAL-NETWORK.md`。
 - **SPF / DMARC**：对非自有域签名只是“签得上”，不保证对齐；本项目不做 SPF 处理。
 - **uTLS 档位时效**：profile 随浏览器版本淘汰，`utls_profile` 可配置、依赖可升级。
 - **通配 DKIM 私钥**：一把钥匙签所有域，泄露影响面大；已做落库加密，仍建议按域分发密钥。

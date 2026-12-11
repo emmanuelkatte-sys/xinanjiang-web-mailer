@@ -65,6 +65,8 @@ func (s *Server) Routes() http.Handler {
 			r.Post("/smtp-accounts/delete", s.handleDeleteAccounts)
 			r.Post("/smtp-accounts/clear", s.handleClearAccounts)
 			r.Post("/smtp-accounts/reset", s.handleResetAccounts)
+			r.Post("/smtp-accounts/{id}/test", s.handleTestAccount)
+			r.Post("/relay-probe", s.handleRelayProbe)
 
 			// 代理池
 			r.Get("/proxies", s.handleListProxies)

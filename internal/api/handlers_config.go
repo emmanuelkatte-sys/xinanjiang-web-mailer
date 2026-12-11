@@ -4,13 +4,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
 	"github.com/emmanuelkatte-sys/xinanjiang-web-mailer/internal/config"
+	"github.com/emmanuelkatte-sys/xinanjiang-web-mailer/internal/deliver"
 	"github.com/emmanuelkatte-sys/xinanjiang-web-mailer/internal/dkim"
 	"github.com/emmanuelkatte-sys/xinanjiang-web-mailer/internal/store"
 )
@@ -212,6 +215,78 @@ func (s *Server) handleResetAccounts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// handleTestAccount 对已保存的邮局做"只验连接、不投递"的自检。
+//
+// 依次执行：TCP → 问候 → EHLO → STARTTLS/SSL → AUTH（有密码才做）→ QUIT。
+// 不发送 MAIL/RCPT/DATA，因此不会产生任何投递。
+func (s *Server) handleTestAccount(w http.ResponseWriter, r *http.Request) {
+	u := currentUser(r)
+	id, _ := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
+	acc, err := s.DB.AccountByID(r.Context(), u.ID, id)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "邮局不存在")
+		return
+	}
+	settings, _ := s.DB.GetSettings(r.Context(), u.ID)
+	secret, _ := s.DB.AccountSecret(r.Context(), acc.ID)
+
+	probe := deliver.RelayProbe{
+		HostPort: acc.Addr(),
+		TLSMode:  acc.Encryption,
+		Profile:  settings.UTLSProfile,
+		Timeout:  time.Duration(settings.ConnectTimeout) * time.Second,
+	}
+	if strings.TrimSpace(acc.Username) != "" && secret != "" {
+		probe.Auth = &deliver.Auth{Username: acc.Username, Password: secret}
+	}
+	res := deliver.ProbeRelay(r.Context(), probe)
+	s.audit(r, "smtp.test", acc.Addr(), fmt.Sprintf("ok=%v steps=%d", res.OK, len(res.Steps)))
+	writeJSON(w, http.StatusOK, res)
+}
+
+// handleRelayProbe 用临时参数试连（不落库），方便在保存前确认中继是否可用。
+func (s *Server) handleRelayProbe(w http.ResponseWriter, r *http.Request) {
+	u := currentUser(r)
+	var req struct {
+		Host       string `json:"host"`
+		Port       int    `json:"port"`
+		Encryption string `json:"encryption"`
+		Username   string `json:"username"`
+		Password   string `json:"password"`
+		Profile    string `json:"profile"`
+		Proxy      string `json:"proxy"`
+		TimeoutS   int    `json:"timeout_s"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "请求格式错误")
+		return
+	}
+	if req.Port <= 0 {
+		req.Port = 587
+	}
+	if req.Profile == "" {
+		if st, err := s.DB.GetSettings(r.Context(), u.ID); err == nil {
+			req.Profile = st.UTLSProfile
+		}
+	}
+	if req.TimeoutS <= 0 {
+		req.TimeoutS = 20
+	}
+	probe := deliver.RelayProbe{
+		HostPort: net.JoinHostPort(strings.TrimSpace(req.Host), strconv.Itoa(req.Port)),
+		TLSMode:  req.Encryption,
+		Profile:  req.Profile,
+		Proxy:    req.Proxy,
+		Timeout:  time.Duration(req.TimeoutS) * time.Second,
+	}
+	if req.Username != "" && req.Password != "" {
+		probe.Auth = &deliver.Auth{Username: req.Username, Password: req.Password}
+	}
+	res := deliver.ProbeRelay(r.Context(), probe)
+	s.audit(r, "relay.probe", probe.HostPort, fmt.Sprintf("ok=%v", res.OK))
+	writeJSON(w, http.StatusOK, res)
 }
 
 // ── 代理池 ──
