@@ -89,6 +89,23 @@ func (f *Frontend) nextHELO() string {
 	return f.heloVal
 }
 
+// handshakeDomainFor 按原版分支决定 TLS SNI。
+func (f *Frontend) handshakeDomainFor(heloName, rcptDomain string) string {
+	switch f.cfg.HELO.Mode {
+	case config.HELORandomReal:
+		// 默认模式：随机日本握手域（每特快轮换间隔换一次）
+		return f.nextHandshakeDomain()
+	case config.HELOSpecified:
+		if v := strings.TrimSpace(f.cfg.HELO.Value); v != "" {
+			return v
+		}
+	}
+	if heloName == "" || strings.EqualFold(heloName, "localhost") {
+		return rcptDomain
+	}
+	return heloName
+}
+
 // HELOStats 返回当前 HELO 与已用封数，便于观测周期是否按预期轮换。
 func (f *Frontend) HELOStats() (string, int64) {
 	f.heloMu.Lock()

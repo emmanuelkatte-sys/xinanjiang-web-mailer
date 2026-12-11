@@ -65,3 +65,33 @@ func TestHELOCycleStableWithinPeriod(t *testing.T) {
 		t.Fatalf("第 51 封应换 HELO，仍是 %s", got)
 	}
 }
+
+// TestHandshakeDomainFor 对齐原版：默认模式用随机握手域，指定模式用指定域名，
+// 其余模式用 HELO，HELO 为空或 localhost 时退回收件域。
+func TestHandshakeDomainFor(t *testing.T) {
+	f := newTestFrontend(50)
+	// 默认（随机真域名）→ 日本风格握手域
+	for i := 0; i < 5; i++ {
+		got := f.handshakeDomainFor("whatever.example", "docomo.ne.jp")
+		if got == "" || got == "docomo.ne.jp" {
+			t.Fatalf("默认模式应使用随机握手域，实际 %s", got)
+		}
+	}
+	// 指定域名
+	f2 := newTestFrontend(50)
+	f2.cfg.HELO.Mode = "指定域名"
+	f2.cfg.HELO.Value = "fixed.example.jp"
+	if got := f2.handshakeDomainFor("x", "docomo.ne.jp"); got != "fixed.example.jp" {
+		t.Fatalf("指定模式应用固定域名，实际 %s", got)
+	}
+	// 其他模式 → HELO
+	f3 := newTestFrontend(50)
+	f3.cfg.HELO.Mode = "随机文字域名"
+	if got := f3.handshakeDomainFor("helo.example.jp", "docomo.ne.jp"); got != "helo.example.jp" {
+		t.Fatalf("应使用 HELO，实际 %s", got)
+	}
+	// HELO 为 localhost → 退回收件域
+	if got := f3.handshakeDomainFor("localhost", "docomo.ne.jp"); got != "docomo.ne.jp" {
+		t.Fatalf("localhost 应退回收件域，实际 %s", got)
+	}
+}
