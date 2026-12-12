@@ -43,12 +43,12 @@ const (
 	StateFail    = "失败"
 	StateNoSuch  = "不存在"
 
-	TaskIdle     = "空闲"
-	TaskRunning  = "运行中"
-	TaskPaused   = "已暂停"
-	TaskStopped  = "已停止"
-	TaskDone     = "已完成"
-	TaskFailed   = "失败"
+	TaskIdle    = "空闲"
+	TaskRunning = "运行中"
+	TaskPaused  = "已暂停"
+	TaskStopped = "已停止"
+	TaskDone    = "已完成"
+	TaskFailed  = "失败"
 )
 
 // Settings 是完整设置集，字段与报告表 11 一一对应，末尾三项为 Web 化新增。
@@ -125,6 +125,18 @@ func Default() Settings {
 
 // Validate 复刻原文启动校验，外加特快发件域与回测检查。
 // 返回值按报告顺序排列，第一条即界面应弹出的提示。
+// ApplyOriginalDefaults 强制对齐原版行为：这三项在原版里没有设置项，
+// 属于实现细节，这里固定为原版语义，避免被旧数据或外部调用改坏。
+//
+//	HTML 指纹扰动：原版 HtmlFingerprintPerturber 无条件调用 → 恒开
+//	指纹档位：原版无选择 → 随机
+//	每次连接重取证书：原版 genSelfSigned 仅用于自检 → 不使用
+func (s *Settings) ApplyOriginalDefaults() {
+	s.HTMLPerturb = true
+	s.UTLSProfile = "随机"
+	s.CertPerConn = false
+}
+
 func (s Settings) Validate() error {
 	if s.Concurrency <= 0 {
 		return errors.New("请先填写并发线程数")
@@ -250,15 +262,15 @@ func (s Settings) Str(key string) string {
 // Int 返回数值型设置，未知键返回 0。
 func (s Settings) Int(key string) int {
 	m := map[string]int{
-		"concurrency":              s.Concurrency,
-		"per_account_concurrency":  s.PerAccountConcurrency,
-		"interval_ms":              s.IntervalMS,
-		"retries":                  s.Retries,
-		"connect_timeout_s":        s.ConnectTimeout,
-		"fail_threshold":           s.FailThreshold,
-		"backtest_every":           s.BacktestEvery,
-		"fast_rotate_every":        s.FastRotateEvery,
-		"header_disable_mask":      s.HeaderDisableMask,
+		"concurrency":             s.Concurrency,
+		"per_account_concurrency": s.PerAccountConcurrency,
+		"interval_ms":             s.IntervalMS,
+		"retries":                 s.Retries,
+		"connect_timeout_s":       s.ConnectTimeout,
+		"fail_threshold":          s.FailThreshold,
+		"backtest_every":          s.BacktestEvery,
+		"fast_rotate_every":       s.FastRotateEvery,
+		"header_disable_mask":     s.HeaderDisableMask,
 	}
 	return m[key]
 }

@@ -157,6 +157,8 @@ func TestSettingsRoundTrip(t *testing.T) {
 	payload["sender_email_fixed"] = true
 	payload["sender_email"] = "boss@example.com"
 	payload["header_disable_mask"] = 5
+	// utls_profile / html_perturb / cert_per_conn 在原版里没有设置项，
+	// 服务端会强制固定值，因此不参与往返断言（见 config.ApplyOriginalDefaults）
 	payload["utls_profile"] = "Firefox"
 	env.mustJSON(t, "PUT", "/api/settings", payload, 200, nil)
 
@@ -170,8 +172,15 @@ func TestSettingsRoundTrip(t *testing.T) {
 	if after.Settings["header_disable_mask"].(float64) != 5 {
 		t.Fatalf("header_disable_mask 未往返：%v", after.Settings["header_disable_mask"])
 	}
-	if after.Settings["utls_profile"].(string) != "Firefox" {
-		t.Fatalf("utls_profile 未往返：%v", after.Settings["utls_profile"])
+	// 这三项是内部固定项：无论传什么都会被纠正回原版语义
+	if after.Settings["utls_profile"].(string) != "随机" {
+		t.Fatalf("utls_profile 应被强制为「随机」，实际 %v", after.Settings["utls_profile"])
+	}
+	if after.Settings["html_perturb"].(bool) != true {
+		t.Fatalf("html_perturb 应恒开，实际 %v", after.Settings["html_perturb"])
+	}
+	if after.Settings["cert_per_conn"].(bool) != false {
+		t.Fatalf("cert_per_conn 应恒关，实际 %v", after.Settings["cert_per_conn"])
 	}
 	if after.Settings["fast_helo_value"].(string) != "mail.example.com" {
 		t.Fatalf("fast_helo_value 未往返：%v", after.Settings["fast_helo_value"])

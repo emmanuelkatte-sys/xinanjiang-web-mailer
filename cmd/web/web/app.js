@@ -186,7 +186,7 @@ const ROUTES = [
   { key: 'helo',      label: 'HELO 域名', group: '配置', icon: 'helo',      desc: '四模式域名来源', view: viewHELO },
   { key: 'dkim',      label: 'DKIM 密钥', group: '配置', icon: 'dkim',      desc: 'rsa-sha256 签名', view: viewDKIM },
   { key: 'headers',   label: '邮件头',    group: '配置', icon: 'headers',   desc: '自定义头与禁用位图', view: viewHeaders },
-  { key: 'settings',  label: '设置',      group: '系统', icon: 'settings',  desc: '33 项运行参数', view: viewSettings },
+  { key: 'settings',  label: '设置',      group: '系统', icon: 'settings',  desc: '与原桌面工具一致的运行参数', view: viewSettings },
   { key: 'probes',    label: '探测',      group: '系统', icon: 'probes',    desc: 'MX / STARTTLS / 量子 TLS', view: viewProbes },
   { key: 'audit',     label: '审计',      group: '系统', icon: 'audit',     desc: '操作留痕', view: viewAudit },
   { key: 'users',     label: '用户',      group: '系统', icon: 'users',     desc: '账号与权限', view: viewUsers, adminOnly: true },
@@ -1211,21 +1211,21 @@ const SETTINGS_GROUPS = [
     { k: 'fast_helo_suffix', label: 'HELO 后缀', t: 'text' },
   ]},
   { title: '特快 · 加密', fields: [
-    { k: 'fast_tls', label: 'TLS 策略', t: 'select', opts: ['无', 'SSL', 'StartTLS', '自动'] },
+    // 原版只有「特快TLS」一个开关：开=允许 STARTTLS/SSL（有则升），关=明文
+    { k: 'fast_tls', label: '特快 TLS（有则升级加密）', t: 'check' },
     { k: 'fast_dkim', label: 'DKIM 签名', t: 'check' },
     { k: 'fast_dkim_wildcard', label: '通配 DKIM', t: 'check' },
-  ]},
-  { title: '规避增强', fields: [
-    { k: 'html_perturb', label: 'HTML 指纹扰动', t: 'check' },
-    { k: 'utls_profile', label: '指纹档位', t: 'select', opts: ['随机', 'Chrome', 'Firefox', 'Safari', 'Edge', 'iOS', 'Android_11_OkHttp', 'Chrome_PQ', 'Go'] },
-    { k: 'cert_per_conn', label: '每次连接重取证书', t: 'check' },
   ]},
 ];
 
 function fieldHTML(f, s) {
   const id = 'set-' + f.k;
   if (f.t === 'check') {
-    return `<label class="check"><input type="checkbox" id="${id}" ${s[f.k] ? 'checked' : ''}> ${esc(f.label)}</label>`;
+    // fast_tls 在配置里是策略字符串（自动/SSL/StartTLS/无），勾选表示「非无」
+    const on = f.k === 'fast_tls'
+      ? String(s[f.k] || '').trim() !== '' && String(s[f.k]).trim() !== '无'
+      : !!s[f.k];
+    return `<label class="check"><input type="checkbox" id="${id}" ${on ? 'checked' : ''}> ${esc(f.label)}</label>`;
   }
   if (f.t === 'select') {
     return `<label class="field"><span class="field-label">${esc(f.label)}</span>
@@ -1248,7 +1248,7 @@ async function viewSettings() {
   $('#view').innerHTML = pageHead('设置', '改动会影响新建任务：任务会快照创建时的设置',
     `<button class="btn btn-primary" id="st-save">${I.check}<span>保存设置</span></button>`) + `
     <div class="stack">
-      ${card('运行参数', '33 项配置，字段名与原桌面工具一一对应', groups)}
+      ${card('运行参数', '与原桌面工具的设置项一一对应', groups)}
       ${card('邮件头开关', '勾选 = 该头不写出（用于规避固定头指纹）', `
         <div class="form-grid">
           ${bits.map((b) => `<label class="check"><input type="checkbox" data-bit="${b.bit}"
@@ -1262,7 +1262,11 @@ async function viewSettings() {
     SETTINGS_GROUPS.forEach((g) => g.fields.forEach((f) => {
       const el = document.getElementById('set-' + f.k);
       if (!el) return;
-      if (f.t === 'check') s[f.k] = el.checked;
+      if (f.t === 'check') {
+        // fast_tls 在原版是布尔开关（特快TLS），内部用策略字符串表达：
+        // 勾选=自动升级（有则升），取消=明文
+        s[f.k] = f.k === 'fast_tls' ? (el.checked ? '自动' : '无') : el.checked;
+      }
       else if (f.t === 'number') s[f.k] = Number(el.value) || 0;
       else s[f.k] = el.value.trim();
     }));

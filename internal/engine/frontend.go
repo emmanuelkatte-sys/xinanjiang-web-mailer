@@ -28,10 +28,10 @@ import (
 type Frontend struct {
 	cfg    TaskConfig
 	helo   *helo.Generator
-	certs  *deliver.CertSource
 	signer map[string]*dkim.Signer // selector|domain -> signer
 	mu     sync.Mutex
 	seq    atomic.Int64
+	certs  *deliver.CertSource
 	pool   *deliver.FastPool // 直投连接池（特快模式）
 
 	// HELO 周期（对齐原版 任务管理器.取线程HELO）：
@@ -117,9 +117,8 @@ func (f *Frontend) HELOStats() (string, int64) {
 func NewFrontend(cfg TaskConfig) *Frontend {
 	cfg.normalize()
 	f := &Frontend{
-		cfg:   cfg,
-		helo:  helo.New(cfg.HELO.Mode, cfg.HELO.Value, cfg.HELO.Suffix, cfg.HELO.Domains),
-		certs: &deliver.CertSource{PerConn: cfg.CertPerConn, CN: cfg.CertCN},
+		cfg:  cfg,
+		helo: helo.New(cfg.HELO.Mode, cfg.HELO.Value, cfg.HELO.Suffix, cfg.HELO.Domains),
 	}
 	// 直投连接池：按 (MX 主机, HELO) 复用连接，配额到顶换新
 	f.pool = deliver.NewFastPool(deliver.FastPoolOptions{

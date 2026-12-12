@@ -56,11 +56,15 @@ func (d *DB) GetSettings(ctx context.Context, userID int64) (config.Settings, er
 	s.FastDKIMWildcard = Bool(dkimWild)
 	s.HTMLPerturb = Bool(perturb)
 	s.CertPerConn = Bool(certPerConn)
+	// 这三项原版没有设置项，固定为原版语义（见 config.ApplyOriginalDefaults）
+	s.ApplyOriginalDefaults()
 	return s, nil
 }
 
 // SaveSettings 覆盖写入某用户的设置。
 func (d *DB) SaveSettings(ctx context.Context, userID int64, s config.Settings) error {
+	// 强制原版语义：HTML 扰动恒开、指纹随机、不使用每连接证书
+	s.ApplyOriginalDefaults()
 	const cols = 32 // user_id + 30 项设置 + updated_at
 	placeholders := strings.TrimSuffix(strings.Repeat("?,", cols), ",")
 	query := fmt.Sprintf(`

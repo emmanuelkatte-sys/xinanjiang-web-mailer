@@ -392,9 +392,7 @@ func (d *Dispatcher) buildEngineConfig(ctx context.Context, task store.Task, s c
 	cfg.DNS = s.FastDNS
 	cfg.TLS = s.FastTLS
 	cfg.Profile = s.UTLSProfile
-	cfg.CertPerConn = s.CertPerConn
 	cfg.TimeoutS = s.ConnectTimeout
-	cfg.CertCN = "localhost"
 
 	domains, err := d.db.EnabledHELODomains(ctx, task.UserID)
 	if err != nil {

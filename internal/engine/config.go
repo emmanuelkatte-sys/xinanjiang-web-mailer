@@ -93,7 +93,6 @@ func Default() TaskConfig {
 		TLS:             config.TLSAuto,
 		Profile:         "随机",
 		TimeoutS:        20,
-		CertCN:          "localhost",
 		MaxMessageBytes: 25 << 20,
 	}
 }
