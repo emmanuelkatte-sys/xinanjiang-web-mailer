@@ -387,13 +387,20 @@ func (f *Frontend) deliverMessage(from string, rcpts []string, msg []byte) (int,
 		return 554, "5.6.0 组包失败: " + err.Error()
 	}
 
-	// DKIM
+	// DKIM：有密钥走真实 RSA 签名；未配密钥但开关打开时，
+	// 按原版 DKIM签名.签名 插入占位头（b=/bh= 为随机值，不参与私钥运算）。
 	if key, ok := f.cfg.PickDKIM(domain); ok {
 		signer, err := f.signerFor(key)
 		if err == nil {
 			if signed, serr := signer.Sign(processed); serr == nil {
 				processed = signed
 			}
+		}
+	} else if f.cfg.DKIM.Enabled {
+		fromDomain := domainOf(from)
+		if forged, ferr := dkim.ForgedSignature(processed, fromDomain, domain,
+			f.cfg.DKIM.Wildcard, dkim.DefaultSignedHeaders); ferr == nil {
+			processed = forged
 		}
 	}
 

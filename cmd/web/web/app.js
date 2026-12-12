@@ -184,7 +184,6 @@ const ROUTES = [
   { key: 'smtp',      label: 'SMTP 邮局', group: '配置', icon: 'smtp',      desc: '账户池与连接自检', view: viewSMTP },
   { key: 'proxies',   label: '代理池',    group: '配置', icon: 'proxies',   desc: 'SOCKS5 出口轮换', view: viewProxies },
   { key: 'helo',      label: 'HELO 域名', group: '配置', icon: 'helo',      desc: '四模式域名来源', view: viewHELO },
-  { key: 'dkim',      label: 'DKIM 密钥', group: '配置', icon: 'dkim',      desc: 'rsa-sha256 签名', view: viewDKIM },
   { key: 'headers',   label: '邮件头',    group: '配置', icon: 'headers',   desc: '自定义头与禁用位图', view: viewHeaders },
   { key: 'settings',  label: '设置',      group: '系统', icon: 'settings',  desc: '与原桌面工具一致的运行参数', view: viewSettings },
   { key: 'probes',    label: '探测',      group: '系统', icon: 'probes',    desc: 'MX / STARTTLS / 量子 TLS', view: viewProbes },
@@ -1210,11 +1209,11 @@ const SETTINGS_GROUPS = [
     { k: 'fast_helo_file', label: '域名文件（引用域名池）', t: 'text' },
     { k: 'fast_helo_suffix', label: 'HELO 后缀', t: 'text' },
   ]},
-  { title: '特快 · 加密', fields: [
+  { title: '特快 · 加密', note: 'DKIM 与原版一致：只有一个开关。未配置域名密钥时按原版插入占位签名头（b= 为随机值，收件方校验不通过）；如需真实签名，用 /api/dkim-keys 配置域名、选择器与私钥。', fields: [
     // 原版只有「特快TLS」一个开关：开=允许 STARTTLS/SSL（有则升），关=明文
     { k: 'fast_tls', label: '特快 TLS（有则升级加密）', t: 'check' },
     { k: 'fast_dkim', label: 'DKIM 签名', t: 'check' },
-    { k: 'fast_dkim_wildcard', label: '通配 DKIM', t: 'check' },
+    { k: 'fast_dkim_wildcard', label: '通配 DKIM（d= 用收件域）', t: 'check' },
   ]},
 ];
 
@@ -1243,6 +1242,7 @@ async function viewSettings() {
   const groups = SETTINGS_GROUPS.map((g) => `<div class="settings-group">
     <div class="settings-group-title">${esc(g.title)}</div>
     <div class="form-grid">${g.fields.map((f) => fieldHTML(f, settings)).join('')}</div>
+    ${g.note ? `<p class="hint" style="margin-top:10px">${esc(g.note)}</p>` : ''}
   </div>`).join('');
 
   $('#view').innerHTML = pageHead('设置', '改动会影响新建任务：任务会快照创建时的设置',

@@ -608,3 +608,44 @@ TLS（含 uTLS 指纹）全部由 japroxy 在隧道内完成。
 `特快TLS` 也从四态下拉改回原版的**单个开关**（勾选=有则升级加密，取消=明文）。
 
 服务端 `Settings.ApplyOriginalDefaults()` 在**读取与保存两个方向**都强制这三项，避免旧数据或外部调用把值改回去。
+
+---
+
+## 十三、DKIM：原版是「占位头」，不是一个可配的签名系统
+
+原版 `软件设置` 只有 `特快DKIM` 与 `特快DKIM_Wildcard` 两个布尔，没有密钥、选择器、
+域名的任何配置项。原因在 `Services.DKIM签名.签名(MimeMessage, string, string, bool)` 的 IL：
+
+```
+域    = (域 ?? "").Trim().TrimEnd('.').ToLowerInvariant()
+d     = wildcard && 第二参数非空 ? 第二参数 : 第一参数
+s     = "s" + hex(8)                       // 每封随机选择器
+a     = "rsa-sha256"
+c     = "relaxed/relaxed"
+t     = 当前 Unix 时间戳
+h     = 随机头子集（From 必留，约 80%）
+bh    = base64随机(43) + "="               // 43 字节随机数，不是正文哈希
+b     = 折行(base64随机(343) + "=", 76)    // 343 字节随机数，不是 RSA 签名
+msg.Headers.Add(DkimSignature, " v=1; a=..; c=..; d=..; s=..; t=..; h=..; bh=..; b=..")
+```
+
+**整条链路没有任何私钥参与**：`DKIM签名` 类型只有 `_候选头 / _自定义候选头 / _跳过头`
+三个字段，没有 key。也就是说原版的 DKIM 是「让报文带有 DKIM 头」的占位实现，
+收件方做 DKIM 校验时必然失败（除非不校验）。
+
+### 本项目的处理
+
+| 情形 | 行为 |
+| --- | --- |
+| 配了域名密钥（`/api/dkim-keys`） | 走真实 RSA 签名（rsa-sha256, relaxed/relaxed, 规范 `h=`，可被 DNS TXT 验证） |
+| 未配密钥 + `特快DKIM` 开启 | `dkim.ForgedSignature` 按原版格式插入占位头（随机 selector / 随机 bh、b） |
+| `特快DKIM` 关闭 | 不写任何 DKIM 头 |
+
+界面与样本一致：设置页只有「DKIM 签名」「通配 DKIM」两个开关，
+独立的「DKIM 密钥」导航页已移除（需要真实签名时用 API 配置）。
+
+### 使用提示
+
+占位头与真实签名在收件方看来都是 `DKIM-Signature`，但占位头的 `b=` 校验必失败。
+多数反垃圾引擎对「有 DKIM 头但验证失败」的评分比「无 DKIM 头」更差，
+是否开启取决于目标环境的实际拦截策略，建议实测对比后再决定。
